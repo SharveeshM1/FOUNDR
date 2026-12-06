@@ -34,18 +34,18 @@ The repository sits in an iCloud File Provider location. `stat` and `fileprovide
 | --- | --- |
 | `git diff --check` | Pass. |
 | Dataset integrity script using Python CSV/URL parsing | Pass: 40 matching IDs across runtime data, CSV and audit; 40 unique names/IDs; required core fields populated; 88 HTTP(S)-syntax-valid URLs. Reachability and factual accuracy are not implied. |
-| `npm run lint` in the iCloud-backed checkout | Stalled without diagnostics and was interrupted (exit 130). |
+| `npm run lint` in the iCloud-backed checkout | Stalled without diagnostics on this run and was interrupted. |
 | `npm ci --no-audit --no-fund` in `/private/tmp/foundr-audit` | Pass; npm reported peer-range warnings because ESLint 10 exceeds peer ranges advertised by some eslint-config-next plugins. |
-| `npm run lint` in `/private/tmp/foundr-audit` | Pass, exit 0. |
-| `npx --no-install next typegen` in the local copy | Pass, exit 0. |
-| `npx --no-install tsc --noEmit --pretty false` in the local copy | Pass, exit 0 after Next route type generation. The initial pre-typegen `LayoutProps` error was due to missing generated `.next/types`, not an app-source change. |
+| `npm run lint` in `/private/tmp/foundr-audit` | Latest run: pass, exit 0. |
+| `npx --no-install next typegen` in `/private/tmp/foundr-audit` | Latest run: pass; route types generated successfully. |
+| `npx --no-install tsc --noEmit --pretty false` in `/private/tmp/foundr-audit` | Latest run: pass, exit 0 after Next route type generation. |
 | Default `npm run build` (Turbopack) in the local copy | Fail in this runner: Turbopack reported that its CSS/PostCSS worker could not create a process/bind a port (`Operation not permitted`). Retried with elevated execution and observed the same failure. |
-| `npm run build` in `/private/tmp/foundr-audit` | Pass: optimized Webpack build compiled, TypeScript passed, static pages generated; `/` and `/_not-found` are static, both API routes dynamic. |
-| Automated test suite | Pass | `node --test tests/*.test.mjs` runs ten Node tests for India filtering, discovery input, generation API input, matching/deduplication, source parsing, founder extraction, person-level matching, concise excerpt handling, inference guardrails, robots rules, and URL safety. |
+| `npm run build` in `/private/tmp/foundr-audit` | Latest run: pass; optimized Webpack build compiled, TypeScript passed, static pages generated; `/` and `/_not-found` are static, all three API routes are dynamic. |
+| `node --test tests/*.test.mjs` in the checkout | Latest run: **10 passed, 0 failed**, exit 0 (10 total; 0 skipped or cancelled). Covers India filtering, discovery and generation input, matching/deduplication, source parsing, founder extraction, person-level matching, excerpt handling, inference guardrails, robots rules, and URL safety. |
 | `npm run dev` in original checkout | Did not reach a usable browser session; a stale generated `.next/dev/lock` referenced a stopped process and was removed. A subsequent dev server became ready but requests stalled. A Webpack dev attempt also did not reach usable service. |
-| Original checkout TypeScript/build attempts | Silent and interrupted (exit 130); no pass claimed. |
+| Original checkout TypeScript/build attempts | Earlier attempts stalled without output; the latest TypeScript and Webpack build checks passed in the isolated copy below. |
 
-The local-copy lint/type/build outcomes use the same tracked source and lockfile as this checkout. Temporary browser tooling was installed only in `/private/tmp`; no dependency or lockfile change was copied back from that environment. The default Turbopack build remains blocked by this runner restriction; the Webpack production build provides a successful production compilation path.
+Before the latest isolated checks, the source, tests, package manifest and lockfile, TypeScript/Next/ESLint/PostCSS configuration, and public assets were compared with this checkout and matched. The lint, route-type generation, TypeScript, and Webpack production-build passes therefore cover the same application source; they are local checks, not a deployment sign-off. The default Turbopack build remains blocked by this runner restriction. Temporary browser tooling and dependency changes were not copied back to the repository.
 
 ## Data and security status
 
@@ -69,11 +69,10 @@ The local-copy lint/type/build outcomes use the same tracked source and lockfile
 - The default Turbopack build and dev route requests remain unusable in this runner; Webpack production build and HTTP smoke checks pass from the local copy.
 - Browser testing used synthetic data and covered core PDF/CSV/profile/outreach paths, but did not exercise every resume section/layout, empty CSV and all row errors, large PDFs, Ollama inference and failure variants, SMTP delivery, every responsive screen, or all modal/table interactions.
 - All 32 inherited listings remain `Needs review`; syntax validation does not prove links are live or claims are accurate.
-- Ollama inference, live SMTP delivery and SMTP success/rejection combinations were not tested. No message was sent.
-- This is not a deployment sign-off. Vercel environment configuration, deployment preview, and production behavior remain unverified.
+- **NOT VERIFIED:** successful Ollama inference; live SMTP email delivery; SMTP delivery success; Vercel deployment, environment configuration, preview, or production behavior. The template fallback and SMTP fail-closed validation were exercised, but no email was sent and no deployment was performed.
 - Live startup discovery covers YC-indexed companies only, returns at most five per request, and uses heuristics for ranking and company-site parsing. It does not conduct general web search or query a contact-enrichment vendor.
 - Founder names came from publicly accessible YC profiles in the observed request; company-page parsing may fail when sites block access or use unsupported rendering. Public email extraction found only a generic company address in the observed sample, not an individual founder address.
-- Pattern inference requires multiple same-domain public examples and was not triggered by the live sample. No inferred address is verified. MX records do not confirm mailbox existence or delivery.
+- **NOT VERIFIED:** individual mailbox existence or deliverability. Pattern inference requires multiple same-domain public examples and was not triggered by the live sample; MX records confirm domain mail routing only, not a mailbox or delivery.
 - The discovery API and stream were exercised with a production build and synthetic profile; headless Chrome verified the new UI, result detail, saved startup, draft creation, and localStorage persistence. No third-party email was sent.
 
 ## Discovery implementation verification — 6 December 2026
@@ -82,7 +81,7 @@ The local-copy lint/type/build outcomes use the same tracked source and lockfile
 - Verified one real-source request returned five unique YC companies and source-cited founder names; progress streamed through index, ranking, profile lookup, and company-site enrichment stages.
 - Verified an invalid/empty profile is rejected with HTTP 400. Unreachable startup websites and unavailable robots files produce explicit crawl states; robots denial is fail-closed.
 - The single observed public contact was a generic company address, with published-source attribution, unknown mailbox deliverability, and an MX record. No founder identity was attached to it and no mail was sent.
-- Webpack production build, ESLint, TypeScript, and all seven discovery unit tests passed in the isolated copy. No claim is made for live Ollama inference, SMTP sending, or Vercel deployment.
+- At this discovery implementation milestone, the Webpack production build, ESLint, TypeScript, and all seven then-current discovery unit tests passed in the isolated copy. The latest full-suite count is recorded in the checks table above. No claim is made for live Ollama inference, SMTP sending, or Vercel deployment.
 
 ## India discovery and founder matching closure — 6 December 2026
 
@@ -90,8 +89,8 @@ The local-copy lint/type/build outcomes use the same tracked source and lockfile
 - Extracted structured founder bios from the YC company profile when present. In that request, all nine returned founder records included a public bio; the detail view showed bio, role, source URL, confidence and timestamp. Public pages can omit a bio, and the UI explicitly reports that.
 - Added exact-token person-level bio matching with visible common terms and no score when evidence or overlap is missing. Automated tests cover both matched and unavailable cases.
 - Called `/api/generate-email` with synthetic candidate/company/founder context. It returned `source: template`, greeted the selected founder, used the evidence-backed shared term, and returned no recipient address. This verifies the deterministic fallback, not Ollama inference.
-- Eight discovery helper tests, ESLint, TypeScript and a Webpack production build passed in `/private/tmp/foundr-audit`, an isolated copy of the tracked source. The source-checkout lint/type commands again stalled without diagnostics and were stopped; no pass is claimed for those stalled invocations.
-- The required methodology has exact assignment headings and a per-1,000-record cost explanation in `docs/PRODUCT-METHODOLOGY.md`. A shareable Google Doc could not be created: this workspace has no connected Docs session and its Google Drive connector is disabled by the administrator.
+- At this closure milestone, eight then-current discovery helper tests, ESLint, TypeScript and a Webpack production build passed in `/private/tmp/foundr-audit`, an isolated copy of the tracked source. The source-checkout lint/type commands stalled without diagnostics; the later isolated lint/type/build passes are recorded in the checks table above.
+- The required methodology has exact assignment headings and a per-1,000-record cost explanation in `docs/PRODUCT-METHODOLOGY.md`. A shareable Google Doc could not be created: this workspace has no connected Docs session and its Google Drive connector is disabled by the administrator. No Google Docs link is available or claimed.
 - The Next.js agent-feedback reporting command produced no output during normal or escalated execution and was stopped; no feedback report was emitted.
 - A synthetic headless Chrome run completed the landing-page onboarding, live discovery, founder detail, and selected-person draft flow. It showed 45 total cards (40 bundled plus five new results), two sourced founder profiles with two biographies in the opened detail, and a draft greeting the selected founder. After refresh, the synthetic profile and founder-specific draft remained in browser storage. No outreach was sent and no screenshot was captured in this run.
 - The email-generation API fallback was exercised with long but valid synthetic profile/company text and a configured unreachable local model URL: it returned a concise 786-character template, addressed the selected founder, and exposed neither a candidate nor founder recipient field. Invalid profile and URL inputs returned 400. The API now sends only allow-listed candidate/company/founder context to the optional model, excluding candidate email and discovered contact addresses.

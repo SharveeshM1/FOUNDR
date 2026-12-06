@@ -98,7 +98,7 @@ docs/
     draft-editor.png
 ```
 
-See [Architecture and data flows](docs/ARCHITECTURE.md) for the PDF and CSV pipelines, API behavior, persistence, and failure handling. The [Proofr methodology](docs/PRODUCT-METHODOLOGY.md) explains sourcing, founder email evidence labels, matching, and the honest external-fee estimate per 1,000 records. It is ready to paste into a shareable Google Doc; this repository does not contain a share link.
+See [Architecture and data flows](docs/ARCHITECTURE.md) for the PDF and CSV pipelines, API behavior, persistence, and failure handling. The [Proofr methodology](docs/PRODUCT-METHODOLOGY.md) explains sourcing, founder email evidence labels, matching, and the honest external-fee estimate per 1,000 records. It is ready to paste into a shareable Google Doc, but no Google Doc or share link was created in this workspace because Docs/Drive access is unavailable.
 
 ## Startup sample and sourcing
 
@@ -171,17 +171,18 @@ Imports require `company_name` (or `name`), `industry`, `description`, and `loca
 ```bash
 npm run lint
 npm test
+npx next typegen
 npx tsc --noEmit --pretty false
 npm run build
 ```
 
-The build script uses Webpack (`next build --webpack`), which completed in the isolated verification environment. The default Turbopack build was blocked by that runner's worker/process permission restrictions.
+**Latest verified results (6 December 2026):** `npm test` passed **10 tests, 0 failed**. ESLint, Next route type generation, and TypeScript (`tsc --noEmit`) passed; the Webpack production build compiled successfully, passed its TypeScript step, and generated static pages. These checks ran in `/private/tmp/foundr-audit` after its source, tests, package manifest/lockfile, build configuration, and public assets were compared with this checkout. In the iCloud-backed checkout, lint stalled on file reads; earlier direct TypeScript/build attempts also stalled. The default Turbopack build has a separate runner process/port restriction. See [`docs/QA-REPORT.md`](docs/QA-REPORT.md) for commands, scope, and integration-test limits. A successful local build does not verify deployment.
 
 Discovery parsing, ranking, validation, robots, and email-pattern rules have automated Node tests. The UI/API checks and their limits are recorded in [`docs/QA-REPORT.md`](docs/QA-REPORT.md).
 
 ## GitHub and deployment
 
-The source is hosted at [github.com/SharveeshM1/FOUNDR](https://github.com/SharveeshM1/FOUNDR). A Vercel deployment has not been performed or verified. To create a Vercel preview from the repository:
+The source is hosted at [github.com/SharveeshM1/FOUNDR](https://github.com/SharveeshM1/FOUNDR). **Vercel deployment is NOT VERIFIED:** no preview or production deployment has been performed. To create a Vercel preview from the repository:
 
 ```bash
 npx vercel login
@@ -201,12 +202,12 @@ No license file is included. The repository is public, but publication alone doe
 - The 32 inherited company records have not all had their founder and description fields re-audited in this pass.
 - Live discovery is limited to YC-indexed startups; it is not a general-purpose web search engine.
 - Company site parsing is best effort, can miss founder identity and contact facts, and may surface ambiguous text. Accessible pages are subject to robots.txt, timeouts, size limits, and same-host-only link crawling.
-- MX checks cannot validate individual mailboxes. Publicly disclosed email addresses can be stale; inferred patterns are low-confidence candidates and are never marked verified.
+- **Individual mailbox verification is NOT VERIFIED.** MX checks confirm domain mail routing only, not mailbox existence or delivery. Publicly disclosed email addresses can be stale; inferred patterns are low-confidence candidates and are never marked verified.
 - PDF extraction is heading-based and may not work on image-only/scanned resumes. Review the result.
 - Match scoring is keyword overlap, not semantic or hiring-probability scoring.
-- The template generation route returned a synthetic fallback response; Ollama inference was not verified. Generated text needs human review.
-- SMTP is optional. With a synthetic allowlisted inbox and no credentials, unauthorized, mismatched and invalid recipients were rejected; the matching inbox was refused because SMTP credentials were absent. No email was sent. The allowlist does not provide authentication or rate limiting.
-- Lint, TypeScript, and the Webpack production build passed in an isolated local copy with dependencies installed from the lockfile. In the iCloud-backed checkout, commands stalled on file reads. The default Turbopack build hit a runner process/port permission error; see the QA report for details.
+- **Ollama inference is NOT VERIFIED.** The deterministic template fallback returned a synthetic response; generated text needs human review.
+- **SMTP email delivery is NOT VERIFIED.** With a synthetic allowlisted inbox and no credentials, unauthorized, mismatched and invalid recipients were rejected; the matching inbox was refused because SMTP credentials were absent. No email was sent. The allowlist does not provide authentication or rate limiting.
+- Latest checks: 10 tests passed, 0 failed; ESLint, route type generation, TypeScript, and the Webpack production build passed in an isolated copy verified against this checkout. Direct checks in the iCloud-backed checkout stalled on file reads; the default Turbopack build hit a runner process/port permission error. See the QA report for details.
 - Browser checks covered text-PDF extraction for name/education, empty/broken PDF errors, profile persistence, quoted/multiline CSV import, duplicate/invalid/missing-column handling, export/reimport, save/remove, draft edit/copy/save, outreach status persistence, and discovery overflow at 390/768/1024/1440 px. Large PDFs, all extracted sections, all-screen visual review, and every responsive modal/table state remain unverified.
 - Source links and company details may change; the audit records which sources were newly reviewed and which are inherited.
 
