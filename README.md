@@ -1,6 +1,6 @@
 # FOUNDR
 
-FOUNDR is a browser-first workspace for discovering technology companies, comparing their work with a candidate profile, drafting founder introductions, and tracking outreach. It is a prototype: it has no accounts, shared database, live company feed, founder-email finder, or automatic outreach.
+FOUNDR is a browser-first workspace for discovering technology companies, comparing their work with a candidate profile, drafting founder introductions, and tracking outreach. The prototype now includes live, India-filtered discovery from the public Y Combinator company index, best-effort source-cited founder profiles from accessible pages, and person-level keyword comparison when a founder biography is available. It has no accounts or shared database, and it never sends outreach to founders.
 
 ## Problem and workflow
 
@@ -16,11 +16,16 @@ Candidates often have to search fragmented company information and write each fi
 
 - Searchable startup list with industry/location filters, saved list, and detail view.
 - Browser-side score breakdown across five weighted profile categories.
+- Person-level founder comparison uses only terms shared with a sourced public biography and shows the matched-term count; absent or generic evidence does not produce a match score.
 - Local PDF.js extraction for a possible name/email and text under recognized resume headings; extracted text is editable and should be checked.
 - Deterministic, data-based email template fallback when the configured Ollama endpoint is unavailable. Ollama generation is optional.
 - Editable, locally saved drafts, copy action, and manual status tracking.
 - Quoted-field CSV import/export with multiline cells; incomplete rows and malformed non-empty links are rejected, duplicate company names are skipped, and imports are stored in browser `localStorage`.
 - Founder contact details are unknown unless explicitly present. No founder email is included in the seed data.
+- Discover up to five live YC-indexed companies with an Indian location signal per run, ranked against profile terms; new records are deduplicated and saved locally.
+- Surface a YC listing's hiring signal when present. This is a lead for the candidate to verify, not confirmation of an open role.
+- Inspect founder roles and available public biographies, source links, confidence, timestamps, MX lookup results, and explicitly inferred (never verified) email-pattern candidates.
+- Selected-founder drafts use a short, normalized excerpt of the candidate and company context; evidence-backed shared terms are used only when exact meaningful terms overlap.
 
 ## Screenshots
 
@@ -93,7 +98,7 @@ docs/
     draft-editor.png
 ```
 
-See [Architecture and data flows](docs/ARCHITECTURE.md) for the PDF and CSV pipelines, API behavior, persistence, and failure handling.
+See [Architecture and data flows](docs/ARCHITECTURE.md) for the PDF and CSV pipelines, API behavior, persistence, and failure handling. The [Proofr methodology](docs/PRODUCT-METHODOLOGY.md) explains sourcing, founder email evidence labels, matching, and the honest external-fee estimate per 1,000 records. It is ready to paste into a shareable Google Doc; this repository does not contain a share link.
 
 ## Startup sample and sourcing
 
@@ -111,11 +116,13 @@ Founder LinkedIn URLs and founder emails are null for all 40 records. Founder na
 
 The browser shows five weighted categories: skills 35%, industry interests 25%, experience and projects 20%, location 10%, and career interests 10%. Tokens from the profile are compared with tokens in the company’s industry and description. Category points are the matched input-token share multiplied by its weight; location contributes its full weight on a text match. Empty inputs contribute zero. The total is a heuristic for exploration, not a prediction of hiring likelihood. Token overlap does not understand synonyms or context.
 
-Drafts use profile and startup fields currently in the workspace. The fallback template is deterministic and the draft remains editable. The model prompt instructs Ollama to use only supplied facts, but model output can still be wrong and must be reviewed. Candidate email is removed from generation requests. The app does not discover or infer founder email patterns.
+Drafts use profile and startup fields currently in the workspace. The fallback template is deterministic and the draft remains editable. The model prompt instructs Ollama to use only supplied facts, but model output can still be wrong and must be reviewed. Candidate email is removed from generation requests.
 
 ## Founder contact and email safety
 
 The seed has no founder email addresses. Unknown founder emails and LinkedIn URLs remain blank. Imported contact values are labeled as unverified until reviewed.
+
+Live discovery uses the community-maintained `yc-oss/api` mirror of the public YC directory; it is not comprehensive web search. Founder names can come from robots-permitted YC company profiles and company-owned pages. Email addresses are extracted only from robots-permitted company pages. Inference is attempted only when multiple public addresses on one domain support a pattern. MX records indicate domain mail routing only, not mailbox existence or deliverability. Review all evidence; no inferred address is verified.
 
 The test-send UI sends to the candidate profile address, never to a founder-contact field. The API additionally requires `to`, `profileEmail`, and the server-side `SMTP_TEST_RECIPIENT` allowlist to match. Configure that allowlist only with an inbox you control. This is not account-level identity verification; anyone who can access an unprotected deployment may be able to use the configured test inbox. Do not set it to a founder address. Outreach status values such as `Contacted` and `Replied` are manual notes; FOUNDR does not send outreach or track replies.
 
@@ -144,6 +151,8 @@ Open `http://localhost:3000`. Ollama and SMTP are optional. Do not commit `.env.
 | `SMTP_FROM` | Only for test email | Configured sender address |
 | `SMTP_TEST_RECIPIENT` | Only for test email | The one inbox the server permits as the test recipient; use an inbox you control |
 
+Discovery requires no API key. The server must be able to reach `https://yc-oss.github.io/api/companies/all.json`, public company websites, and DNS. Network failures are surfaced; no fallback or fabricated startup records are returned.
+
 ### Ollama
 
 1. Install and start [Ollama](https://ollama.com/download).
@@ -161,13 +170,14 @@ Imports require `company_name` (or `name`), `industry`, `description`, and `loca
 
 ```bash
 npm run lint
-npx tsc --noEmit
+npm test
+npx tsc --noEmit --pretty false
 npm run build
 ```
 
 The build script uses Webpack (`next build --webpack`), which completed in the isolated verification environment. The default Turbopack build was blocked by that runner's worker/process permission restrictions.
 
-There is no automated test suite or `test` script in this repository yet. The UI/API checks and their limits are recorded in [`docs/QA-REPORT.md`](docs/QA-REPORT.md).
+Discovery parsing, ranking, validation, robots, and email-pattern rules have automated Node tests. The UI/API checks and their limits are recorded in [`docs/QA-REPORT.md`](docs/QA-REPORT.md).
 
 ## GitHub and deployment
 
@@ -189,7 +199,9 @@ No license file is included. The repository is public, but publication alone doe
 
 - No account system, server database, cross-device sync, or server-side profile persistence.
 - The 32 inherited company records have not all had their founder and description fields re-audited in this pass.
-- No verified founder email or LinkedIn contacts in the seed; no email discovery or verification integration.
+- Live discovery is limited to YC-indexed startups; it is not a general-purpose web search engine.
+- Company site parsing is best effort, can miss founder identity and contact facts, and may surface ambiguous text. Accessible pages are subject to robots.txt, timeouts, size limits, and same-host-only link crawling.
+- MX checks cannot validate individual mailboxes. Publicly disclosed email addresses can be stale; inferred patterns are low-confidence candidates and are never marked verified.
 - PDF extraction is heading-based and may not work on image-only/scanned resumes. Review the result.
 - Match scoring is keyword overlap, not semantic or hiring-probability scoring.
 - The template generation route returned a synthetic fallback response; Ollama inference was not verified. Generated text needs human review.
@@ -200,4 +212,4 @@ No license file is included. The repository is public, but publication alone doe
 
 ## Future improvements
 
-Refresh sourced company data periodically; add field-level source and verification history; support semantic matching and profile feedback; surface verified jobs and internships; add authenticated multi-user persistence; introduce privacy-reviewed contact enrichment; and add opt-in, consent-based reply tracking and follow-up suggestions.
+Add additional open startup sources; improve founder-page extraction with a reviewed evaluation set; add per-source freshness checks; support semantic matching and profile feedback; add authenticated multi-user persistence; and introduce privacy-reviewed contact enrichment with opt-in, consent-based reply tracking.

@@ -1,0 +1,10 @@
+export function scoreFounder(profile: { skills?: string; experience?: string; projects?: string; interests?: string }, founder: { bio?: string; role?: string }): { score: number | null; commonTerms: string[]; matchedTermCount: number; profileTermCount: number; reasons: string[] };
+export function validateDiscoveryInput(value: unknown): { ok: true; profile: Record<string, string>; terms: string[] } | { ok: false; error: string };
+export function rankCompanies(rows: unknown[], terms: string[], locations?: string): Array<{ row: { id?: number | string; name: string; website: string; industry?: string; subindustry?: string; one_liner?: string; long_description?: string; all_locations?: string; regions?: string[]; tags?: string[]; launched_at?: string | number; url?: string; batch?: string; status?: string; isHiring?: boolean }; website: string; hits: string[]; location: string; score: number; locationMatch: boolean }>;
+export function parsePublicEvidence(html: string, pageUrl: string, now?: string): { founders: Array<{ name: string; role: string; sourceUrl: string; confidence: string; discoveredAt: string; evidence: string }>; emails: string[]; links: string[]; pageUrl: string };
+export function parseYcFounderEvidence(html: string, pageUrl: string, now?: string): Array<{ name: string; role: string; bio?: string; sourceUrl: string; confidence: string; discoveredAt: string; evidence: string }>;
+export type ContactEvidence = { email: string; kind: "publicly_disclosed" | "inferred"; status: string; confidence: string; sourceUrl: string; sourceUrls?: string[]; discoveredAt: string; mxStatus: string; pattern?: string; evidence?: string };
+export function publicContact(email: string, sourceUrl: string, now?: string): ContactEvidence;
+export function inferPattern(foundEmails: string[], founderNames: Array<{name:string}>, domain: string, sourceUrl: string, now?: string, evidenceSources?: string[]): ContactEvidence[];
+export function robotsAllows(robots: string, path: string, userAgent?: string): boolean;
+export function normalizeWebsite(value: string): URL | null;

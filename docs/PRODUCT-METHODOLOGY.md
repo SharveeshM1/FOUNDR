@@ -1,143 +1,76 @@
-# FOUNDR — Product and Engineering Methodology
+# FOUNDR — Proofr internship methodology
 
-**Review date:** 6 December 2026
-**Scope:** Current repository implementation; no deployment or live account integrations were performed.
+*Google Docs–ready submission document. This text describes the repository implementation and checks completed in this workspace; it is not a claim of a deployed service or mailbox verification.*
 
-## 1. Product approach
+## Approach
 
-FOUNDR is a startup discovery and personalized founder-outreach workspace. The repository does not contain the original Proofr assignment, so this report does not infer its requirements. The current product flow is visible in the application:
+FOUNDR is a browser-first prototype for helping a candidate turn a resume/profile into a shortlist of Indian startups and evidence-backed founder introductions. The workflow is: profile or resume → India-focused startup discovery → source-cited founder evidence → company and person-level keyword matching → editable outreach draft → manual pipeline tracking.
 
-1. A candidate opens the landing page and workspace.
-2. The candidate enters a profile or uploads a PDF; PDF.js extracts a possible name/email and text under recognized headings in the browser.
-3. A local company list is searchable and filterable; score categories and company sources are visible.
-4. A draft uses candidate profile and company listing data. The draft can be edited, regenerated, copied and saved.
-5. Drafts have manual outreach states; profile, saved IDs, drafts, activity and imports live in browser storage.
+The product aims to make relevance explainable. It does not automate outreach, claim hiring intent, or claim a founder email is deliverable. A candidate should review sources and each draft before taking any action.
 
-The core workflow is implemented in `src/app/page.tsx`. Email generation and SMTP test sending are separate API routes. This architecture is a product prototype, not a multi-user deployment. The initial minimal brief is not checked in, so mapping to undocumented acceptance criteria cannot be independently reconstructed.
+## Data sourcing
 
-## 2. Dataset sourcing and coverage
+The bundled dataset is a small starting catalog. The live discovery route consumes the public YC OSS JSON mirror (`https://yc-oss.github.io/api/companies/all.json`), filters to active records with an India location signal (India or a recognized Indian city), matches candidate terms against listed company text, removes duplicate domains/names, and ranks a bounded result set. It can return fewer than five companies or none when the index has no matching India-based results.
 
-The runtime list and static export each contain **40 records**. Thirty-two were present in the repository before this pass; eight were added with public sources reviewed during this pass. The inherited source URLs were retained, but this pass did not independently validate every inherited founder, company-description or location claim. Their audit rows explicitly record that gap. Newly added source notes link to the sources used for product description, location, founder name and careers URL where available.
+For each ranked company, FOUNDR reads the linked public YC profile and attempts a limited, same-host crawl of the company website. It checks `robots.txt` first and fails closed when robots cannot be fetched, respects disallow rules, limits response time and body size, and only follows a small number of relevant same-host links. Public founder names, roles, biographies, and email strings are retained with source URLs and discovery timestamps. Extraction is best effort; missing evidence means “not found in checked pages,” not that the information does not exist.
 
-### Observable distribution
+The YC index is not a comprehensive Indian startup directory. It is the current accessible, no-key source. It can include international listings; the application deliberately excludes listings without an India location signal. When the index marks a company as hiring, FOUNDR shows that as a source signal only; it does not confirm an open internship or current vacancy. Each listed page remains the authority for the details FOUNDR shows.
 
-- **Industry labels:** AI (5), Generative AI (2), developer tools (3), SaaS (7), enterprise SaaS (1), enterprise automation (1), FinTech (11), commerce tech (1), consumer tech (1), marketplace (1), InsurTech (1), mobility tech (2), deep tech (2), health tech (2).
-- **Locations in the records:** Bengaluru (27), Mumbai (3), Chennai (4), Delhi NCR (2), Hyderabad (2), Gurugram (1), and San Ramon, USA (1). San Ramon is Zeta's headquarters; the database is India-focused, but not every listed company is headquartered in India.
-- **Core fields:** all 40 have company name, website, industry, description, location and source URL.
-- **Founder name:** present on 38; unknown on two.
-- **Founder LinkedIn and email:** unknown on all 40; these fields are null.
-- **Careers URL:** present on eight newly added records; absent on 32 inherited records.
+## Email-finding method
 
-“Complete” here means the six core listing fields above are populated. It does not mean optional contact data is present or that every inherited field was independently reverified. Details are in `data/startup-source-audit.csv`; the matching static CSV is `data/startups.csv`.
+FOUNDR applies the following evidence labels:
 
-### Selection and cleaning
+1. **Publicly disclosed:** an email string appears in visible page text or a `mailto:` link on a checked source. The source URL and time are retained. This does not prove the address belongs to a founder unless the page explicitly says so.
+2. **Inferred:** a possible address is constructed only when at least two public addresses at the same domain show the same first.last, first_last, or first-last local-part pattern. It is always marked low confidence and inferred, never verified.
+3. **Domain mail routing:** DNS MX lookup checks whether the domain advertises inbound mail routing. MX success says nothing about whether a specific mailbox exists or accepts messages. No MX record is recorded as such; transient lookup errors are not treated as proof that an address is invalid.
+4. **Mailbox verification:** not implemented. FOUNDR does not send SMTP `RCPT TO` probes, send messages to founders, or label a public/inferred address as verified or deliverable.
 
-The inherited list has no recorded selection rubric, so I cannot claim that all 32 were selected under a documented process. The eight additions focus on payment infrastructure, HR software, customer engagement, cloud communications, merchant software, electric mobility, and banking technology. These products offer technical domains relevant to software and AI candidates; that is not evidence that a specific team is hiring.
+Accordingly, public and inferred addresses remain **deliverability unknown**. This distinction is shown in the UI with provenance, confidence and timestamp. A true mailbox-level result would require an explicit, lawful verification provider or consent-based confirmation; neither is integrated.
 
-The app keeps unknown founder contact fields null. Imported rows require company name, industry, description and location; URLs are constrained to HTTP(S), imported listings are labeled `Needs review`, and import does not invent defaults. The source audit differentiates inherited links from newly reviewed evidence.
+## Matching and personalisation
 
-## 3. Founder-email discovery method and cost
+Company fit is an explainable token-overlap heuristic. It compares the candidate’s skills (35 points), industry interests (25), experience/projects (20), chosen location (10), and career interests (10) with company listing text and location. Missing fields contribute no points. It is not semantic matching, job matching, or a prediction of hiring likelihood.
 
-FOUNDR does **not** find, infer, validate or store seed founder email addresses. No email pattern should be guessed from a person's name and company domain. A responsible future process would be:
+For a founder with a public biography, person-level matching compares meaningful exact terms in the candidate’s skills, experience, projects and interests with terms in that biography. The UI displays the matched-term count over the number of distinct profile terms (and the matching terms), rather than implying a hiring-fit percentage. If no usable biography or overlap exists, the UI says so and does not fabricate a score. This is a lightweight text comparison, not a judgement about personal fit.
 
-1. Confirm company identity and domain from its official website.
-2. Confirm the founder's name and role from a company leadership page or a reputable company/investor source.
-3. Check the official contact page for a published business contact. Prefer a general company channel when no founder contact is published.
-4. Record the exact source and access date for each field. A domain match alone does not prove an address belongs to a founder.
-5. Use a verification provider only after a candidate address was obtained lawfully. Store the provider's result and timestamp, and recheck before use.
-6. Do not send outreach automatically. Respect consent, applicable privacy rules, provider terms and unsubscribe requests.
+The draft addresses the selected founder by name when evidence is available. It may mention only an exact shared profile/bio term, otherwise it falls back to candidate and company context. The draft remains editable. Optional Ollama generation receives the selected founder evidence and source URL, but generated prose still needs human review; deterministic template generation remains the fallback. Candidate email is excluded from model requests. No founder email is used as a recipient.
 
-Suggested result labels are operational descriptions, not claims FOUNDR currently calculates:
+## Tools and AI used
 
-- **Valid:** provider reports the address as deliverable at check time; this is not a guarantee of inbox ownership or future delivery.
-- **Invalid:** provider reports the mailbox/domain/address as undeliverable.
-- **Catch-all:** domain accepts arbitrary recipient probes, so the individual mailbox cannot be confirmed.
-- **Unknown:** provider cannot reach a useful conclusion.
-- **Risky:** provider flags a disposable, role-based, toxic, or otherwise risky destination. Preserve the provider's specific reason rather than collapsing it into “valid.”
+- Next.js App Router, React and TypeScript for the web application and server routes.
+- `pdfjs-dist` for browser-side PDF text extraction; the parser is heading-based, bounded to a limited number of pages, and does not perform OCR.
+- A local CSV parser/exporter for startup records, with quoted field and multiline support.
+- Node built-in `fetch`, URL handling and DNS lookup for bounded public-source discovery and MX checks.
+- Optional Ollama chat endpoint for draft regeneration, configured with environment variables; deterministic local template fallback is used when the service errors or is unavailable. Model inference is not claimed without a successful configured runtime response.
+- Node’s built-in test runner for discovery parsing, India filtering, deduplication, person-level matching, robots rules, email evidence and URL safety.
+- Codex assisted with repository review and implementation. No other AI provider is required by the source code.
 
-**Free/manual:** public-site research has no direct vendor fee, but staff time and usage constraints are not measured. This prototype has no email discovery workflow.
-**Paid verification reference:** ZeroBounce's public service page lists a minimum pay-as-you-go purchase of **$39 for 2,000 verification credits**. That is an effective allocation of $19.50 per 1,000 credits if the full minimum pack is used; the cash outlay is still $39, before tax. This is verification only, not contact discovery, outreach sending or labor. Pricing can change. See [ZeroBounce services and pricing](https://www.zerobounce.net/services) and [ZeroBounce pricing](https://www.zerobounce.net/pricing). Hunter's plans and credit rules are published at [Hunter pricing](https://hunter.io/pricing); no fixed per-1,000 estimate is included because credit use and billing vary by plan.
+## Tech stack and architecture
 
-## 4. Matching and personalization
+The candidate workspace is a Next.js App Router client page. Static company seed records and the current user’s profile, saved IDs, drafts, activity and imported companies are held in browser `localStorage`; there is no account, server database, cross-device sync or shared tenant boundary.
 
-The score is implemented as token overlap between candidate fields and each company's industry plus description. For each category, the app divides matched candidate tokens by the unique candidate tokens supplied, then multiplies by the category weight (rounded to integer points). Location contributes ten points when a selected location token occurs in the company's location. Empty profile categories contribute zero.
+Server routes provide three functions: bounded startup discovery (`/api/discover`), draft generation (`/api/generate-email`), and a restricted test email (`/api/send-test-email`). Discovery streams progress and results as server-sent events, validates profile input, fetches the public index, filters/ranks India-based matches, extracts public evidence, observes robots rules, and performs MX lookup. Discovery failures return errors rather than synthetic companies. The email route has a deterministic template fallback around optional Ollama. The test email route is restricted to a server-configured test recipient; it is not an outreach route.
 
-| Category | Weight |
-| --- | ---: |
-| Skills | 35% |
-| Industry interests | 25% |
-| Experience and projects | 20% |
-| Location | 10% |
-| Career interests | 10% |
+PDF text is extracted in the browser, mapped into recognized resume sections, reviewed/edited by the candidate, and saved locally. CSV import parses quoted and multiline values, validates required fields and HTTP(S) URLs, and does not fill missing values with invented facts; export can be reimported. Browser storage is convenient for a single-user demo but is not durable production persistence.
 
-It is transparent but shallow: token overlap misses synonyms, negation, seniority, actual role availability and context. It must not be interpreted as hiring likelihood.
+## Costs
 
-The draft template uses candidate name, education, experience, skills and projects when present, along with the selected company's name, founder name, industry and description. The optional model prompt instructs Ollama not to add facts and the result stays editable. This instruction reduces but cannot eliminate model hallucinations. Candidate email is excluded from the generation request. No Ollama response was observed in QA, so model quality is unverified.
+**Marginal discovery/enrichment provider fee: $0 per 1,000 founder-profile records in the current implementation**, because it uses the public YC OSS mirror, public web requests and DNS lookups without a paid search or email-verification API. Each discovery run returns at most five matched companies. If each company yields one founder, 1,000 founder records require at least 200 full batches (and more if a run returns fewer than five); multiple founders per company can reduce the number of company fetches. The same index is fetched per run.
 
-## 5. Tools and AI
+This figure is **not** a cost per 1,000 verified mailboxes. No mailbox verifier is integrated, so FOUNDR cannot provide a truthful price for 1,000 verified founder emails. The $0 figure excludes engineering/manual review time, hosting, compute, bandwidth, DNS-provider charges (if any), taxes, and opportunity costs. No deployed usage or invoice was available to measure these. Real operating cost is therefore `$0 external data/API fees + hosting/traffic + human review`; no production total is claimed.
 
-| Tool | Evidence in this repository/review |
-| --- | --- |
-| Next.js, React, TypeScript | Installed dependencies and `src/app` implementation |
-| Tailwind CSS | Tailwind 4 imported through the PostCSS setup; most UI styles are explicit CSS in `globals.css` |
-| PDF.js | Pinned `pdfjs-dist` 5.5.207 and matching public worker/license |
-| Matching engine | Local token-overlap function in `src/app/page.tsx` |
-| OpenAI Codex | Used to inspect and edit this repository during this work |
-| VS Code | No repository evidence; use is not claimed |
-| Ollama / language model | Optional API integration, default model string `llama3.1`; no successful inference was verified |
-| Vercel | Deployment target documented only; no Vercel deployment was made |
+## Limitations and trade-offs
 
-## 6. Stack and architecture
+- The live pool is limited to active, India-located companies represented in the YC public index and matching the candidate’s terms. It is not a general search engine, a complete India database, or proof that a company is hiring.
+- Founder identity/profile extraction depends on the public YC profile and accessible company pages. Some founders have no biography, and source markup can change. Person scores are unavailable without biography evidence.
+- Email pattern inference is speculative and can point to a nonexistent or unrelated inbox. No address is mailbox-verified. Do not use inferred emails for unsolicited contact.
+- Crawling is bounded and robots-aware, but a public page’s terms and applicable law still need review for any scaled or commercial use.
+- Resume parsing is not OCR and may miss content in image-only, unusually formatted, or unsupported PDFs. Candidate review is required.
+- CSV validation checks structure and URL syntax, not factual truth or link reachability.
+- Browser localStorage can be cleared and is accessible to scripts running in the same origin; do not enter sensitive personal data into an untrusted hosted instance.
+- Optional AI and email infrastructure depend on environment configuration. A working fallback does not mean Ollama inference or SMTP delivery was tested.
+- A Google Docs share link could not be produced in this workspace because no Docs session is connected and the Google Drive connector is disabled by the workspace administrator. This file is prepared for pasting into a shareable Google Doc; it is not itself a Google Doc link.
 
-```mermaid
-flowchart LR
-  U[Candidate browser] --> N[Next.js App Router]
-  N --> S[Local seed: TypeScript]
-  U --> L[localStorage]
-  U --> P[PDF.js browser parser]
-  U --> G[Email generation API]
-  G --> O[Optional private Ollama]
-  G --> F[Deterministic local template fallback]
-  U --> M[SMTP test API]
-  M --> A[SMTP_TEST_RECIPIENT allowlist]
-  A --> E[SMTP provider]
-```
+## Beyond the product (brownie points)
 
-The repository uses an App Router client workspace, typed local seed records, browser storage and two server API routes. The style system is mostly custom CSS; Tailwind's PostCSS import is configured. No database, authentication, external search index, verification vendor, or reply integration is present.
-
-The stack minimizes external services for the current prototype and makes the candidate workflow usable without AI or mail configuration. Those are current properties; no historical decision log or measured cost comparison exists.
-
-## 7. Cost record
-
-These are observed configuration facts, not a production quote:
-
-| Cost area | Current prototype | What is unknown |
-| --- | --- | --- |
-| Development | No timesheet or labor-cost record in the repo; cost not quantified | Engineering/design hours and rates |
-| Hosting | No Vercel project or bill verified; Vercel currently lists Hobby at $0/month for personal, non-commercial projects and Pro at $20/month plus usage (USD, before tax). This is reference pricing, not a selected plan or project estimate. See [Vercel pricing](https://vercel.com/pricing). | Plan, bandwidth, functions and region |
-| Database | No external database in the implementation | Future persistence provider and usage |
-| AI inference | Optional Ollama endpoint; no inference result verified | Hardware/hosting and token-equivalent cost |
-| Email sending | SMTP optional and unconfigured in `.env.example` | Provider, volume, domain reputation, per-message cost |
-| Email verification | Not integrated. ZeroBounce smallest listed pay-as-you-go pack: $39 / 2,000 credits | Taxes, future vendor prices and contact discovery spend |
-| Manual sourcing | No direct vendor fee assumed for public pages | Labor time; not measured |
-
-Do not describe the prototype as “free to operate” in production: that cannot be established from the repository. Local software and hardware, bandwidth, provider charges and staff time are separate.
-
-## 8. Limitations and trade-offs
-
-- A 40-company static list is limited and partly inherited; 32 rows were not fully re-audited in this pass.
-- Public company pages may change and may omit founder, careers or location details.
-- The seed contains no founder emails or LinkedIn URLs; the app does not enrich contacts.
-- PDF extraction reads at most eight pages, is heading-based, and is not OCR; image-only or unusual resume layouts may need manual entry.
-- Keyword matching is not semantic and has no job-opening data.
-- Browser storage is local to one browser and can be cleared; there is no user account or synchronization.
-- The generate-email route returned a synthetic template fallback response and validates missing startup context. Ollama inference, timeout, invalid-model and empty-response cases were not exercised. SMTP allowlist mismatch/invalid cases returned 400; a matching synthetic test inbox without SMTP credentials returned 503. No email was sent.
-- SMTP allows only the server-configured test inbox, but there is no authentication or rate limiting. A public deployment should not enable SMTP until those controls exist.
-- Lint, TypeScript checking and a Webpack production build passed in an isolated local copy. The package build script now selects Webpack so CI/Vercel use the verified bundler. In this runner, Turbopack's CSS worker could not create a process or bind a port; this is documented as an environment restriction, not a successful Turbopack build.
-- Browser smoke checks used synthetic data to verify basic PDF extraction, empty/broken PDF errors, profile save/reload, CSV import/export/duplicate handling, save/remove, draft edit/copy/save, outreach status persistence, and horizontal overflow at 390/768/1024/1440 px on discovery. Large PDFs, all screens at every width, and exhaustive edge cases remain unverified.
-
-These limits fit a demonstration workflow but must be addressed before a public multi-user product.
-
-## 9. Product evolution
-
-A credible next version could add a provenance-backed, periodically refreshed company directory; field-level verification history; role and internship detection; semantic matching with candidate feedback; account-backed encrypted persistence; permissioned contact enrichment; consent-based reply tracking; human-approved follow-up recommendations; and ranking analytics. Each should have clear data sources and privacy controls before automation is introduced.
+A responsible next step is a small, human-reviewed Indian startup set with documented inclusion criteria and per-field citations, then measure source coverage and correction rates before expanding. For contact enrichment, compare consented mailbox confirmation and transparent provider results instead of treating MX as verification. Candidate feedback could improve matching only after opt-in, with clear deletion and retention controls. The current prototype intentionally does not send messages or automate follow-ups.

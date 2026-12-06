@@ -1,6 +1,6 @@
 # FOUNDR architecture and data flows
 
-FOUNDR is a single-user, browser-first prototype built with the Next.js App Router. This document describes only components present in the repository; it does not imply accounts, server-side user storage, live startup feeds, or automatic founder outreach.
+FOUNDR is a single-user, browser-first prototype built with the Next.js App Router. It includes a live YC-index discovery endpoint and best-effort, source-cited company-page extraction; it does not imply complete startup coverage, verified inboxes, accounts, server-side user storage, or automatic founder outreach.
 
 ## Components
 
@@ -14,6 +14,10 @@ flowchart LR
   G -->|error, timeout, invalid response| T[Deterministic template]
   B -->|test inbox request| M[POST /api/send-test-email]
   M -->|fixed allowlisted recipient| SMTP[Configured SMTP]
+  B -->|profile terms| D[POST /api/discover]
+  D -->|public JSON company index| YC[yc-oss/api mirror]
+  D -->|robots-checked company pages| W[Company home, About and Team pages]
+  D -->|public MX lookup| DNS[DNS resolver]
 ```
 
 ### Frontend
@@ -21,6 +25,7 @@ flowchart LR
 - `src/app/page.tsx` implements the landing page, workspace views, profile form, startup discovery/details, matching explanation, draft editor, and outreach status table in a client component.
 - `src/lib/startups.ts` supplies the bundled typed seed dataset; `src/lib/types.ts` defines profile, startup, draft, and workspace types.
 - `src/app/globals.css` contains the interface styles and responsive breakpoints. The project imports Tailwind CSS 4 through PostCSS, though the interface is primarily custom CSS.
+- The Discover view calls `/api/discover`, reports loading/completion/errors, merges unique results into browser storage, and shows evidence in the startup detail view.
 - Navigation between landing and workspace views is in-memory UI state; there are no separate page URLs for each workspace screen.
 
 ## Data storage
@@ -51,7 +56,19 @@ This is client-side processing only. Imported data is not uploaded to a server, 
 
 Matching tokenizes profile skills, interests, experience/projects, and locations against startup industry and description text. The visible weights are 35% skills, 25% industry interests, 20% experience/projects, 10% location, and 10% career interests. It is a deterministic keyword heuristic, not semantic matching or a hiring prediction.
 
-The first editable draft is composed locally from profile and startup fields. Regeneration posts profile fields except the candidate email plus startup context to `/api/generate-email`. The route calls `${OLLAMA_BASE_URL}/api/chat` (default loopback endpoint), requests a non-streaming JSON response, and aborts after nine seconds. A network error, non-success response, invalid JSON, or unusable generated body returns a deterministic template instead. The route does not authenticate callers or enforce a rate limit. The configured Ollama endpoint must be trusted and reachable from the server.
+The first editable draft is composed locally from bounded, whitespace-normalized profile and company excerpts, and can target a founder selected from sourced founder evidence. When a public founder biography exists, person matching compares meaningful exact terms from the biography and candidate profile, exposes a matched-term count, and suppresses the score if no biography/overlap exists. This is a keyword heuristic, not a suitability score. Regeneration posts only allow-listed profile text (never the candidate email), minimal company context (never discovered contact addresses), and selected sourced founder name/role/bio/source to `/api/generate-email`. The route bounds and validates these inputs. It calls `${OLLAMA_BASE_URL}/api/chat` (default loopback endpoint), requests a non-streaming JSON response, and aborts after nine seconds. A network error, non-success response, invalid JSON, or unusable generated body returns a concise deterministic template instead. The route does not authenticate callers or enforce a rate limit. The configured Ollama endpoint must be trusted and reachable from the server.
+
+## Live startup and founder/contact discovery
+
+1. The browser sends bounded skills, industries, interests, experience, projects, and location fields to `POST /api/discover`.
+2. The Node.js route fetches `yc-oss/api`'s public `companies/all.json`, keeps records marked Active when status is present, requires an India/Indian-city location signal, ranks records by profile term overlap and selected location, deduplicates website domains/names, and returns at most five. When the source has an `isHiring` flag, the UI labels it as a YC listing signal and tells users to verify current openings. This is a community-maintained daily mirror of YC's public directory, not general web search; the source describes using YC's Algolia index rather than scraping directory pages.
+3. Each result also links to the public YC company profile. The route checks YC's `robots.txt` before fetching a company profile and extracts structured founder names/roles from that profile when available.
+4. Candidate company websites are normalized and DNS-checked against local/private address ranges. The route checks each site's `robots.txt` before requesting its homepage and at most two same-host links suggesting About, Team, Founder, People, Company, or Leadership. A missing robots file (404) permits requests; inaccessible robots fails closed; same-host redirects, 5-second timeouts, 1.5 MB caps, and a short delay constrain crawling.
+5. Email-like text and founder-role statements are extracted from permitted pages. Each result keeps its source URL, evidence excerpt, confidence label, and discovery timestamp. These heuristics are incomplete and can miss information or misread ambiguous text.
+6. Public email candidates receive an MX lookup. Inference is attempted only when at least two same-domain public addresses support a recognizable pattern. MX presence confirms only that a domain publishes mail routing; it cannot confirm an individual mailbox. Public email status is deliverability-unknown; inferred contacts are always marked inferred and unverified.
+7. The UI shows source and crawl status, available founder biographies, person-level keyword overlap with its reasons, and stores unique results in localStorage. Users can save results and create a draft to a selected evidenced founder through the existing flows. FOUNDR does not send founder emails.
+
+`src/lib/discovery-core.mjs` contains pure validation, ranking, source parsing, pattern inference, robots, and URL normalization helpers. `npm test` covers these helpers. Live network responses and every company-specific extraction remain variable.
 
 ## Test-email integration
 
@@ -64,5 +81,6 @@ The route has no authentication or rate limiting. If enabled on a public deploym
 - PDF parse and no-text errors are surfaced in the profile UI.
 - CSV structural, required-field, duplicate, and invalid URL outcomes are surfaced to the user; failed imports do not append partial rows.
 - Generation API validates required startup context and falls back on model/network/response errors. A successful Ollama inference has not been verified.
+- Discovery validates bounded profile text and emits explicit index errors; site crawl failures are retained as status values instead of replaced with synthetic founder/contact data. Robots restrictions are respected.
 - The SMTP route returns disabled, validation, configuration, and delivery error responses without exposing credential values. A live send has not been attempted.
-- External services are limited to an optional Ollama-compatible API and optional SMTP provider. No contact-enrichment, search, database, analytics, or reply-tracking integration is present.
+- External services are the public YC mirror, robots-permitted company sites, DNS, optional Ollama, and optional SMTP. There is no paid contact provider, database, analytics, or reply-tracking integration.
