@@ -1,0 +1,329 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { ArrowRight, Bookmark, Building2, ChartNoAxesColumnIncreasing, Check, Clock3, Download, ExternalLink, ListFilter, Mail, MapPin, Menu, MoreHorizontal, Plus, Search, Sparkles, Upload, UserRound, X, Zap, LayoutGrid, type LucideIcon } from "lucide-react";
+import { startups as seed } from "@/lib/startups";
+import { emptyProfile, type AppState, type Draft, type OutreachStatus, type Profile, type Startup } from "@/lib/types";
+
+type View = "Overview" | "Discover" | "Saved founders" | "Outreach" | "My profile";
+const STORE = "foundr.v1";
+const COMPANY_STORE = "foundr.companies.v1";
+const initial: AppState = { profile: emptyProfile, saved: [], drafts: [], activity: [] };
+const tokens = (value: string) => value.toLowerCase().split(/[^a-z0-9+#.]+/).filter((x) => x.length > 1);
+const resumeHeadings = [
+  { field: "education", label: "education|academic background|academics|qualifications" },
+  { field: "experience", label: "professional experience|work experience|employment history|experience|employment|internships?" },
+  { field: "projects", label: "selected projects|academic projects|personal projects|projects" },
+  { field: "skills", label: "technical skills|skills|competencies|technologies" },
+  { field: "interests", label: "career interests|areas of interest|interests" },
+] as const;
+
+function resumeSections(text: string) {
+  const normalized = text.replace(/[\t\f\v ]+/g, " ").replace(/\n+/g, "\n").trim();
+  const matches = resumeHeadings.flatMap(({ field, label }) => {
+    const match = new RegExp(`(?:^|\\n)\\s*(?:${label})\\s*[:\\-–—]?\\s*`, "im").exec(normalized);
+    return match ? [{ field, start: match.index, end: match.index + match[0].length }] : [];
+  }).sort((a, b) => a.start - b.start);
+  const sections = Object.fromEntries(matches.map((match, index) => {
+    const end = matches[index + 1]?.start ?? Math.min(normalized.length, match.end + 500);
+    return [match.field, normalized.slice(match.end, end).trim().slice(0, 500)];
+  })) as Partial<Pick<Profile, "education" | "experience" | "projects" | "skills" | "interests">>;
+  const firstLine = normalized.split("\n")[0]?.trim() ?? "";
+  const excludedName = /^(resume|curriculum vitae|cv)$/i.test(firstLine);
+  const possibleName = /^[\p{L}][\p{L}'’.\- ]{1,79}$/u.test(firstLine) && firstLine.split(/\s+/).length <= 5;
+  const name = possibleName && !excludedName ? firstLine : undefined;
+  const email = normalized.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0];
+  return { ...sections, ...(name ? { name } : {}), ...(email ? { email } : {}) } as Partial<Pick<Profile, "name" | "email" | "education" | "experience" | "projects" | "skills" | "interests">>;
+}
+
+function scoreStartup(profile: Profile, startup: Startup) {
+  const skills = [...new Set(tokens(profile.skills))];
+  const interests = [...new Set(tokens(profile.industries))];
+  const careerInterests = [...new Set(tokens(profile.interests))];
+  const experience = [...new Set([...tokens(profile.experience), ...tokens(profile.projects)])];
+  const locationPrefs = [...new Set(tokens(profile.locations))];
+  const companyWords = new Set(tokens(`${startup.industry} ${startup.description}`));
+  const skillHits = skills.filter((s) => companyWords.has(s));
+  const industryHits = interests.filter((s) => companyWords.has(s) || startup.industry.toLowerCase().includes(s));
+  const experienceHits = experience.filter((s) => companyWords.has(s));
+  const locationHit = locationPrefs.some((s) => startup.location.toLowerCase().includes(s));
+  const careerHits = careerInterests.filter((s) => companyWords.has(s));
+  const skillScore = skills.length ? skillHits.length / skills.length : 0;
+  const industryScore = interests.length ? industryHits.length / interests.length : 0;
+  const experienceScore = experience.length ? experienceHits.length / experience.length : 0;
+  const careerScore = careerInterests.length ? careerHits.length / careerInterests.length : 0;
+  const points = { skills: Math.round(skillScore * 35), industry: Math.round(industryScore * 25), experience: Math.round(experienceScore * 20), location: locationHit ? 10 : 0, career: Math.round(careerScore * 10) };
+  const raw = points.skills + points.industry + points.experience + points.location + points.career;
+  const hasProfile = Boolean(profile.skills || profile.industries || profile.experience || profile.locations || profile.interests || profile.projects);
+  const normalized = hasProfile ? Math.round(Math.min(100, raw)) : 0;
+  const reasons = [
+    skillHits.length ? `Your ${skillHits.slice(0, 3).join(", ")} skills overlap with their work` : skills.length ? "None of your listed skills matched this company description" : "Add skills to see specific overlaps",
+    industryHits.length ? `${industryHits.slice(0, 3).join(", ")} aligns with this company’s industry` : interests.length ? `None of your stated industries matched ${startup.industry}` : `Explore ${startup.industry} companies by adding industry interests`,
+    experienceHits.length ? `Your experience or projects mention ${experienceHits.slice(0, 3).join(", ")}` : experience.length ? "No listed experience or project terms matched this description" : "Add experience or projects for a more specific comparison",
+    careerHits.length ? `Your career interests overlap on ${careerHits.slice(0, 3).join(", ")}` : careerInterests.length ? "No career interest terms matched this company description" : "Add career interests to refine the match",
+    locationHit ? `${startup.location} matches a location you selected` : locationPrefs.length ? `${startup.location} does not match your selected locations` : "No location preference provided",
+  ];
+  return { score: normalized, skillHits, industryHits, experienceHits, careerHits, locationHit, points, reasons };
+}
+
+function parseCsv(text: string) {
+  const rows: string[][] = [];
+  let row: string[] = [], cell = "", quoted = false;
+  const input = text.replace(/^\uFEFF/, "");
+  for (let i = 0; i < input.length; i++) {
+    const char = input[i];
+    if (quoted && char === '"' && input[i + 1] === '"') { cell += '"'; i++; }
+    else if (char === '"') quoted = !quoted;
+    else if (!quoted && char === ",") { row.push(cell); cell = ""; }
+    else if (!quoted && (char === "\n" || char === "\r")) { if (char === "\r" && input[i + 1] === "\n") i++; row.push(cell); if (row.some((x) => x.trim())) rows.push(row); row = []; cell = ""; }
+    else cell += char;
+  }
+  if (quoted) throw new Error("CSV contains an unclosed quoted field");
+  row.push(cell); if (row.some((x) => x.trim())) rows.push(row);
+  return rows;
+}
+
+function safeHttpUrl(value: string) {
+  try { const parsed = new URL(value); return ["http:", "https:"].includes(parsed.protocol) ? parsed.toString() : ""; } catch { return ""; }
+}
+
+function Icon({ name, size = 18 }: { name: string; size?: number }) {
+  const icons: Record<string, LucideIcon> = { grid: LayoutGrid, search: Search, bookmark: Bookmark, mail: Mail, user: UserRound, arrow: ArrowRight, plus: Plus, filter: ListFilter, upload: Upload, download: Download, spark: Sparkles, close: X, external: ExternalLink, check: Check, clock: Clock3, menu: Menu, building: Building2, location: MapPin, bolt: Zap, chart: ChartNoAxesColumnIncreasing, dots: MoreHorizontal };
+  const Component = icons[name] ?? Sparkles;
+  return <Component size={size} strokeWidth={1.7} aria-hidden="true"/>;
+}
+
+function Button({ children, onClick, kind = "primary", disabled, className = "", type = "button" }: { children: React.ReactNode; onClick?: () => void; kind?: "primary" | "secondary" | "ghost" | "outline"; disabled?: boolean; className?: string; type?: "button" | "submit" }) {
+  return <button type={type} disabled={disabled} className={`button button-${kind} ${className}`} onClick={onClick}>{children}</button>;
+}
+
+function Field({ label, value, onChange, placeholder, multiline = false, type = "text", hint }: { label: string; value: string; onChange: (v: string) => void; placeholder?: string; multiline?: boolean; type?: string; hint?: string }) {
+  return <label className="field"><span className="field-label">{label}</span>{multiline ? <textarea value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} rows={3}/> : <input value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} type={type}/ >}{hint && <small>{hint}</small>}</label>;
+}
+
+function Mark({ name }: { name: string }) {
+  const initials = name.split(/\s+/).slice(0, 2).map((p) => p[0]).join("").toUpperCase();
+  const hue = [...name].reduce((a, c) => a + c.charCodeAt(0), 0) % 360;
+  return <div className="company-mark" style={{ "--mark-hue": hue } as React.CSSProperties}>{initials}</div>;
+}
+
+function Landing({ onStart }: { onStart: () => void }) {
+  return <div className="landing">
+    <header className="landing-nav"><a className="brand" href="#top"><span className="brand-mark">f</span>foundr<span className="brand-period">.</span></a><nav><a href="#how">How it works</a><a href="#features">For candidates</a><Button kind="outline" onClick={onStart}>Open workspace <Icon name="arrow" size={15}/></Button></nav></header>
+    <main id="top"><section className="hero"><div className="hero-copy"><div className="eyebrow"><span className="live-dot"/> A more thoughtful way to find your next team</div><h1>Find founders worth <span>reaching out to.</span></h1><p>Discover Indian startups that fit your skills and ambitions. Understand the match, meet the people building them, and write an introduction that sounds like you.</p><div className="hero-actions"><Button onClick={onStart}>Get started <Icon name="arrow" size={16}/></Button><a className="text-link" href="#how">See how it works <span>↓</span></a></div><div className="hero-proof"><div className="avatar-stack"><i>AR</i><i>SK</i><i>PM</i><i>+</i></div><span>Built for curious people who make things</span></div></div>
+      <div className="hero-visual"><div className="orbit orbit-one"/><div className="orbit orbit-two"/><div className="visual-top"><span>ILLUSTRATIVE PREVIEW</span><span className="tiny-chip"><i/> Personalized</span></div><div className="visual-profile"><div className="founder-avatar">EF</div><div><strong>Example founder</strong><small>Founder · example listing</small></div><span className="match-badge">Example match</span></div><div className="visual-divider"/><div className="match-label"><Icon name="spark" size={15}/> WHY THIS MATCHES</div><div className="skill-pills"><span>React</span><span>TypeScript</span><span>AI tooling</span></div><p className="visual-note">A preview of how profile details can be connected to a company listing.</p><div className="email-preview"><div className="email-preview-head"><span><Icon name="mail" size={14}/> Personalized draft preview</span><span>Draft ready</span></div><strong>Example subject: Building tools developers love</strong><p>Hi — I’ve been following your team’s work on…</p></div><div className="floating-tag floating-tag-top"><span className="tag-icon"><Icon name="chart" size={15}/></span><span><b>Clear, explainable matches</b><small>Know exactly why</small></span></div><div className="floating-tag floating-tag-bottom"><span className="tag-check"><Icon name="check" size={14}/></span><span><b>Your story, not a template</b><small>Personalized outreach</small></span></div></div></section>
+      <div className="trust-row"><span>MADE FOR THE NEXT GENERATION OF BUILDERS</span><div><b>AI & data</b><b>Developer tools</b><b>Fintech</b><b>Enterprise SaaS</b><b>Deep tech</b></div></div>
+      <section className="feature-section" id="features"><div className="section-intro"><span className="section-kicker">A better way to get noticed</span><h2>Move from searching to <em>starting a conversation.</em></h2><p>Everything you need to find a team where your work can matter.</p></div><div className="feature-grid"><Feature icon="search" number="01" title="Discover with intent" body="Find startups by what you can do, the problems you care about, and where you want to work."/><Feature icon="chart" number="02" title="See the real fit" body="Every match shows its working: skills, interests, experience and location, scored transparently."/><Feature icon="mail" number="03" title="Reach out like yourself" body="Turn the things that make you relevant into a concise, genuine introduction to a founder."/></div></section>
+      <section className="how-section" id="how"><div className="how-copy"><span className="section-kicker">Simple by design</span><h2>Your next opportunity starts with <em>one good introduction.</em></h2><p>No mass applications. No mystery scores. Just useful context for making the first move.</p><Button onClick={onStart}>Build your profile <Icon name="arrow" size={16}/></Button></div><div className="steps"><Step n="01" title="Tell us what you bring" body="Add your experience, skills, projects and what kind of work gives you energy."/><Step n="02" title="Meet your matches" body="Explore teams ranked against your profile, with the reasoning right there."/><Step n="03" title="Start a real conversation" body="Write a grounded first note, edit it, and keep your outreach organized."/></div></section>
+      <section className="cta-band"><div><span>GOOD WORK STARTS WITH GOOD PEOPLE</span><h2>Go find the people building your kind of future.</h2></div><Button onClick={onStart}>Get started <Icon name="arrow" size={16}/></Button></section></main><footer className="landing-footer"><a className="brand" href="#top"><span className="brand-mark">f</span>foundr<span className="brand-period">.</span></a><span>Thoughtful outreach for the next generation of builders.</span><small>© 2026 FOUNDR · Built for the next move.</small></footer>
+  </div>;
+}
+
+function Feature({ icon, number, title, body }: { icon: string; number: string; title: string; body: string }) { return <article className="feature-card"><div className="feature-head"><span><Icon name={icon}/></span><small>{number}</small></div><h3>{title}</h3><p>{body}</p><a href="#how">Explore the workflow <Icon name="arrow" size={14}/></a></article>; }
+function Step({ n, title, body }: { n: string; title: string; body: string }) { return <article className="step"><span>{n}</span><div><h3>{title}</h3><p>{body}</p></div><Icon name="arrow" size={18}/></article>; }
+
+export default function Home() {
+  const [page, setPage] = useState<"landing" | "workspace">("landing");
+  const [view, setView] = useState<View>("Overview");
+  const [state, setState] = useState<AppState>(initial);
+  const [companies, setCompanies] = useState<Startup[]>(seed);
+  const [companiesLoaded, setCompaniesLoaded] = useState(false);
+  const [query, setQuery] = useState("");
+  const [industry, setIndustry] = useState("All industries");
+  const [location, setLocation] = useState("All locations");
+  const [selected, setSelected] = useState<Startup | null>(null);
+  const [toast, setToast] = useState("");
+  const [showCompose, setShowCompose] = useState(false);
+  const [activeDraft, setActiveDraft] = useState<Draft | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [profileTab, setProfileTab] = useState("About you");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [testSending, setTestSending] = useState(false);
+  const [aiStatus, setAiStatus] = useState("");
+
+  useEffect(() => {
+    const hydration = window.setTimeout(() => {
+      try {
+        const saved = localStorage.getItem(STORE); if (saved) setState({ ...initial, ...JSON.parse(saved) });
+        const savedCompanies = localStorage.getItem(COMPANY_STORE);
+        if (savedCompanies) {
+          const imported = JSON.parse(savedCompanies) as Startup[];
+          const seedIds = new Set(seed.map((startup) => startup.id));
+          if (Array.isArray(imported)) setCompanies([...imported.filter((startup) => startup && typeof startup.id === "string" && !seedIds.has(startup.id)), ...seed]);
+        }
+      } catch { setToast("Could not load saved workspace data."); }
+      finally { setCompaniesLoaded(true); }
+    }, 0);
+    return () => window.clearTimeout(hydration);
+  }, []);
+  useEffect(() => { if (state !== initial) localStorage.setItem(STORE, JSON.stringify(state)); }, [state]);
+  useEffect(() => { if (companiesLoaded) localStorage.setItem(COMPANY_STORE, JSON.stringify(companies.filter((startup) => startup.id.startsWith("import-")))); }, [companies, companiesLoaded]);
+  useEffect(() => { if (!toast) return; const timer = window.setTimeout(() => setToast(""), 3200); return () => window.clearTimeout(timer); }, [toast]);
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setSearchOpen(true);
+      }
+      if (event.key === "Escape") setSearchOpen(false);
+    };
+    window.addEventListener("keydown", handleShortcut);
+    return () => window.removeEventListener("keydown", handleShortcut);
+  }, []);
+
+  const industries = useMemo(() => ["All industries", ...Array.from(new Set(companies.map((s) => s.industry))).sort()], [companies]);
+  const locations = useMemo(() => ["All locations", ...Array.from(new Set(companies.map((s) => s.location))).sort()], [companies]);
+  const ranked = useMemo(() => companies.map((startup) => ({ startup, match: scoreStartup(state.profile, startup) })).sort((a, b) => b.match.score - a.match.score), [companies, state.profile]);
+  const filtered = useMemo(() => ranked.filter(({ startup }) => (view !== "Saved founders" || state.saved.includes(startup.id)) && (view !== "Outreach" || state.drafts.some((d) => d.startupId === startup.id)) && (startup.company_name + " " + startup.industry + " " + startup.description + " " + startup.location + " " + (startup.founder_name ?? "")).toLowerCase().includes(query.toLowerCase()) && (industry === "All industries" || startup.industry === industry) && (location === "All locations" || startup.location === location)), [ranked, view, state.saved, state.drafts, query, industry, location]);
+  const profileCompletion = Math.round(Object.values(state.profile).filter((v) => v.trim()).length / Object.keys(state.profile).length * 100);
+  const updateProfile = (key: keyof Profile, value: string) => setState((s) => ({ ...s, profile: { ...s.profile, [key]: value } }));
+  const activity = (line: string) => setState((s) => ({ ...s, activity: [line, ...s.activity].slice(0, 12) }));
+  const notify = (line: string) => { setToast(line); };
+  const toggleSave = (startup: Startup) => {
+    const exists = state.saved.includes(startup.id);
+    setState((s) => ({ ...s, saved: exists ? s.saved.filter((id) => id !== startup.id) : [startup.id, ...s.saved] }));
+    activity(`${exists ? "Removed" : "Saved"} ${startup.company_name}`); notify(exists ? "Removed from saved founders" : "Founder saved to your list");
+  };
+  const upsertDraft = (draft: Draft) => setState((s) => ({ ...s, drafts: [draft, ...s.drafts.filter((d) => d.id !== draft.id)] }));
+  const createDraft = (startup: Startup) => {
+    const existing = state.drafts.find((d) => d.startupId === startup.id && d.status !== "Archived");
+    if (existing) { setActiveDraft(existing); setShowCompose(true); return; }
+    const matched = scoreStartup(state.profile, startup);
+    const skill = matched.skillHits[0];
+    const subject = `Exploring opportunities at ${startup.company_name}`;
+    const body = `Hi ${startup.founder_name?.split(/[&,]/)[0] ?? "there"},\n\nI’m ${state.profile.name || "a candidate"},${state.profile.education ? ` studying ${state.profile.education}` : ""}. ${state.profile.experience ? `My experience includes ${state.profile.experience}.` : ""}${skill ? ` I’ve been building with ${skill}, and your team’s work in ${startup.industry.toLowerCase()} caught my attention.` : ` I’m exploring teams working in ${startup.industry.toLowerCase()}, and ${startup.company_name} stood out to me.`}\n\n${startup.description} ${state.profile.projects ? `My project work includes ${state.profile.projects}.` : ""}\n\nWould you be open to a brief conversation about where someone with my background could contribute?\n\nBest,\n${state.profile.name || "Your name"}`;
+    const draft: Draft = { id: crypto.randomUUID(), startupId: startup.id, subject, body, status: "Draft", updatedAt: new Date().toISOString() };
+    setActiveDraft(draft); upsertDraft(draft); setSelected(null); setShowCompose(true); activity(`Started an email to ${startup.company_name}`);
+  };
+  const generateWithAI = async () => {
+    if (!activeDraft) return;
+    const company = companies.find((s) => s.id === activeDraft.startupId); if (!company) return;
+    setAiStatus("Asking your configured model…");
+    try {
+      const response = await fetch("/api/generate-email", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ profile: Object.fromEntries(Object.entries(state.profile).filter(([key]) => key !== "email")), startup: company }) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Email generation failed");
+      const next = { ...activeDraft, subject: data.subject, body: data.body, updatedAt: new Date().toISOString() };
+      setActiveDraft(next); upsertDraft(next); setAiStatus(data.source === "ollama" ? `Generated with ${data.model}` : "Refreshed using FOUNDR’s local template");
+    } catch { setAiStatus("Could not reach the local model. Your draft is unchanged."); }
+  };
+  const saveDraft = () => { if (!activeDraft) return; const next = { ...activeDraft, updatedAt: new Date().toISOString() }; upsertDraft(next); setActiveDraft(next); activity(`Saved draft to ${companies.find((c) => c.id === next.startupId)?.company_name ?? "startup"}`); notify("Draft saved"); };
+  const copyDraft = async () => { if (!activeDraft) return; try { await navigator.clipboard.writeText(`Subject: ${activeDraft.subject}\n\n${activeDraft.body}`); notify("Email copied to clipboard"); } catch { notify("Clipboard access failed. Select and copy the draft manually."); } };
+  const sendTest = async () => {
+    if (!activeDraft || !state.profile.email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(state.profile.email)) { notify("Add a valid email to your profile first"); return; }
+    setTestSending(true);
+    try {
+      const res = await fetch("/api/send-test-email", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ to: state.profile.email, profileEmail: state.profile.email, subject: activeDraft.subject, body: activeDraft.body }) });
+      const data = await res.json(); if (!res.ok) throw new Error(data.error || "Could not send test email");
+      const next = { ...activeDraft, status: "Test sent" as const, updatedAt: new Date().toISOString() }; setActiveDraft(next); upsertDraft(next); activity(`Sent a test email to yourself (${state.profile.email})`); notify("Test email sent to your own address");
+    } catch (error) { notify(error instanceof Error ? error.message : "Test email could not be sent"); }
+    finally { setTestSending(false); }
+  };
+  const importCsv = async (file?: File) => {
+    if (!file) return;
+    try {
+      const rows = parseCsv(await file.text());
+      const headers = rows.shift()?.map((x) => x.trim().toLowerCase().replaceAll(" ", "_")) ?? [];
+      const nameColumn = headers.indexOf("company_name") >= 0 ? headers.indexOf("company_name") : headers.indexOf("name");
+      const required = [nameColumn, headers.indexOf("industry"), headers.indexOf("description"), headers.indexOf("location")];
+      if (required.some((x) => x < 0)) throw new Error("CSV needs company_name (or name), industry, description, and location columns");
+      const imported: Startup[] = rows.map((values, index) => {
+        const row = Object.fromEntries(headers.map((h, i) => [h, values[i]?.trim() ?? ""]));
+        const companyName = (nameColumn === headers.indexOf("name") && !row.company_name ? row.name : row.company_name)?.trim();
+        if (!companyName || !row.industry?.trim() || !row.description?.trim() || !row.location?.trim()) throw new Error(`Row ${index + 2} is missing company name, industry, description, or location`);
+        for (const key of ["website", "founder_linkedin", "careers_url", "source_url"]) {
+          if (row[key] && !safeHttpUrl(row[key])) throw new Error(`Row ${index + 2} has an invalid ${key} URL; use HTTP or HTTPS`);
+        }
+        return { id: `import-${Date.now()}-${index}`, company_name: companyName, website: safeHttpUrl(row.website), industry: row.industry.trim(), description: row.description.trim(), location: row.location.trim(), founder_name: row.founder_name || null, founder_linkedin: safeHttpUrl(row.founder_linkedin) || null, founder_email: row.founder_email || null, careers_url: safeHttpUrl(row.careers_url) || null, funding_stage: row.funding_stage || null, source_url: safeHttpUrl(row.source_url) || safeHttpUrl(row.website), verification_status: "Needs review" as const };
+      });
+      if (!imported.length) throw new Error("CSV has no startup rows to import");
+      const known = new Set(companies.map((company) => company.company_name.trim().toLowerCase()));
+      const unique = imported.filter((company) => { const key = company.company_name.trim().toLowerCase(); if (known.has(key)) return false; known.add(key); return true; });
+      if (unique.length) { setCompanies((all) => [...unique, ...all]); activity(`Imported ${unique.length} startup records from CSV`); }
+      notify(unique.length ? `${unique.length} startup${unique.length === 1 ? "" : "s"} imported for review${unique.length < imported.length ? `; ${imported.length - unique.length} duplicate${imported.length - unique.length === 1 ? "" : "s"} skipped` : ""}` : `All ${imported.length} startup${imported.length === 1 ? "" : "s"} already exist; duplicates skipped`);
+    } catch (error) { notify(error instanceof Error ? error.message : "Could not read this CSV"); }
+  };
+  const exportCsv = () => {
+    const headers = ["id","company_name","website","industry","description","location","founder_name","founder_linkedin","founder_email","careers_url","funding_stage","source_url","verification_status"];
+    const quote = (value: unknown) => `"${String(value ?? "").replaceAll('"', '""')}"`;
+    const content = [headers.join(","), ...companies.map((s) => headers.map((key) => quote(s[key as keyof Startup])).join(","))].join("\n");
+    const link = document.createElement("a"); link.href = URL.createObjectURL(new Blob([content], { type: "text/csv;charset=utf-8" })); link.download = "foundr-startups.csv"; link.click(); window.setTimeout(() => URL.revokeObjectURL(link.href), 1000); notify("Startup database exported");
+  };
+  const onResume = async (file?: File) => {
+    if (!file) return;
+    if (file.type !== "application/pdf") { notify("Please upload a PDF file"); return; }
+    try {
+      const pdfjs = await import("pdfjs-dist");
+      pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+      const data = new Uint8Array(await file.arrayBuffer()); const pdf = await pdfjs.getDocument({ data }).promise;
+      let text = ""; for (let i = 1; i <= Math.min(pdf.numPages, 8); i++) {
+        const page = await pdf.getPage(i); const content = await page.getTextContent(); let previousY: number | undefined;
+        for (const item of content.items) {
+          if (!("str" in item) || !item.str) continue;
+          const y = item.transform[5];
+          if (previousY !== undefined && Math.abs(y - previousY) > 2) text += "\n";
+          text += item.str + (item.hasEOL ? "\n" : " "); previousY = y;
+        }
+        text += "\n";
+      }
+      if (!text.trim()) { notify("No selectable text was found in this PDF. Try a text-based PDF or enter details manually."); return; }
+      const skillTerms = ["JavaScript","TypeScript","Python","React","Node.js","SQL","Java","C++","AWS","Docker","Machine Learning","AI","Next.js","Figma","Product Management","Data Analysis","Go","Kubernetes","PostgreSQL"];
+      const foundSkills = skillTerms.filter((skill) => text.toLowerCase().includes(skill.toLowerCase()));
+      const sections = resumeSections(text);
+      const updates: Partial<Profile> = { ...sections };
+      if (!sections.skills && foundSkills.length) updates.skills = [...new Set([...state.profile.skills.split(/[,\n]/).map((x) => x.trim()).filter(Boolean), ...foundSkills])].join(", ");
+      for (const [field, value] of Object.entries(updates) as [keyof Profile, string][]) {
+        if (!value.trim()) continue;
+        if (field === "name" || field === "email") {
+          if (!state.profile[field].trim()) updateProfile(field, value.trim());
+        } else {
+          updateProfile(field, state.profile[field] ? `${state.profile[field]}\n${value}` : value);
+        }
+      }
+      notify("Resume parsed. Review and edit the extracted details before saving.");
+    } catch { notify("Could not parse this PDF. Try a text-based PDF or enter details manually."); }
+  };
+
+  if (page === "landing") return <><Landing onStart={() => setPage("workspace")}/>{toast && <div className="toast"><Icon name="check" size={16}/>{toast}</div>}</>;
+  const firstName = state.profile.name.split(" ")[0] || "there";
+  const navItems: { name: View; icon: string }[] = [{ name:"Overview",icon:"grid" },{ name:"Discover",icon:"search" },{ name:"Saved founders",icon:"bookmark" },{ name:"Outreach",icon:"mail" },{ name:"My profile",icon:"user" }];
+  const statusOptions: OutreachStatus[] = ["Draft","Ready","Test sent","Contacted","Replied","Archived"];
+
+  return <div className="app-shell">
+    <aside className={`sidebar ${menuOpen ? "sidebar-open" : ""}`}><a className="brand" href="#" onClick={(e) => { e.preventDefault(); setPage("landing"); }}><span className="brand-mark">f</span>foundr<span className="brand-period">.</span></a><div className="workspace-label">WORKSPACE</div><nav className="side-nav">{navItems.map((item) => <button key={item.name} className={`nav-item ${view === item.name ? "nav-active" : ""}`} onClick={() => { setView(item.name); setMenuOpen(false); setSelected(null); }}><Icon name={item.icon}/><span>{item.name}</span>{item.name === "Saved founders" && state.saved.length > 0 && <small>{state.saved.length}</small>}{item.name === "Outreach" && state.drafts.length > 0 && <small>{state.drafts.length}</small>}</button>)}</nav><div className="sidebar-bottom"><div className="profile-mini"><div className="mini-avatar">{state.profile.name ? state.profile.name.split(" ").map((x) => x[0]).slice(0,2).join("").toUpperCase() : "Y"}</div><div><b>{state.profile.name || "Your profile"}</b><small>{state.profile.email || "Complete your profile"}</small></div><button aria-label="Edit profile" onClick={() => setView("My profile")}><Icon name="dots"/></button></div><button className="sidebar-help" onClick={() => notify("FOUNDR keeps your profile, saved founders and drafts in this browser.")}><span className="help-icon">?</span>How FOUNDR works</button></div></aside>
+    <main className="main-area"><header className="topbar"><button className="mobile-menu icon-button" aria-label="Open menu" onClick={() => setMenuOpen(!menuOpen)}><Icon name="menu"/></button><div className="breadcrumb"><span>Workspace</span><b>/</b><strong>{view}</strong></div><div className="topbar-actions"><button className="top-search" onClick={() => setSearchOpen(true)}><Icon name="search" size={15}/><span>Search startups...</span><kbd>⌘ K</kbd></button><span className="topbar-divider"/><button className="top-profile" onClick={() => setView("My profile")}><span>{state.profile.name ? state.profile.name.split(" ").map((x) => x[0]).slice(0,2).join("").toUpperCase() : "Y"}</span><Icon name="dots" size={16}/></button></div></header>
+      <div className="content-wrap">
+        {view === "Overview" && <section className="dashboard-page"><div className="welcome-row"><div><div className="section-kicker">YOUR NEXT MOVE STARTS HERE</div><h1>Good {new Date().getHours() < 12 ? "morning" : new Date().getHours() < 17 ? "afternoon" : "evening"}, {firstName}<span className="wave">✳</span></h1><p>Find the team where your skills can make a difference.</p></div><Button onClick={() => { setView("Discover"); setQuery(""); }}><Icon name="search" size={16}/> Explore startups</Button></div>
+          {profileCompletion < 70 && <div className="profile-nudge"><div className="nudge-icon"><Icon name="user"/></div><div className="nudge-copy"><strong>Make your matches more personal</strong><span>Add your skills and interests to see a clearer picture of where you fit.</span></div><div className="nudge-progress"><span>{profileCompletion}%</span><div><i style={{ width: `${profileCompletion}%` }}/></div></div><button onClick={() => setView("My profile")}>Complete profile <Icon name="arrow" size={14}/></button></div>}
+          <div className="stat-grid"><Stat label="Startups in your network" value={companies.length.toString()} detail="Across 12+ industries" icon="building"/><Stat label="Strong matches" value={ranked.filter((r) => r.match.score >= 40).length.toString()} detail="Ranked for your profile" icon="spark"/><Stat label="Saved founders" value={state.saved.length.toString()} detail="People to follow up with" icon="bookmark"/><Stat label="Email drafts" value={state.drafts.filter((d) => d.status !== "Archived").length.toString()} detail="Ready when you are" icon="mail"/></div>
+          <div className="dashboard-grid"><section className="panel matches-panel"><div className="panel-heading"><div><span className="panel-eyebrow">CURATED FOR YOU</span><h2>Recommended startups</h2><p>Teams that line up with your experience and interests.</p></div><button className="inline-link" onClick={() => setView("Discover")}>View all <Icon name="arrow" size={14}/></button></div>{ranked.slice(0, 4).map(({ startup, match }) => <StartupRow key={startup.id} startup={startup} score={match.score} onOpen={() => setSelected(startup)}/>)}</section><section className="panel activity-panel"><div className="panel-heading"><div><span className="panel-eyebrow">YOUR WORKSPACE</span><h2>Recent activity</h2><p>A little progress goes a long way.</p></div><Icon name="clock" size={17}/></div>{state.activity.length ? <div className="activity-list">{state.activity.slice(0, 5).map((item, i) => <div className="activity-item" key={`${item}-${i}`}><span className="activity-dot"><Icon name={item.toLowerCase().includes("email") || item.toLowerCase().includes("draft") ? "mail" : "spark"} size={13}/></span><span>{item}</span><small>{i === 0 ? "Just now" : `${i + 1}h ago`}</small></div>)}</div> : <div className="empty-activity"><span className="empty-icon"><Icon name="spark" size={21}/></span><strong>Your next move starts here</strong><p>Explore a few teams and your recent activity will show up here.</p><button className="inline-link" onClick={() => setView("Discover")}>Explore startups <Icon name="arrow" size={14}/></button></div>}<button className="activity-footer" onClick={() => setView("Outreach")}>View outreach pipeline <Icon name="arrow" size={14}/></button></section></div>
+          <section className="bottom-banner"><span className="banner-icon"><Icon name="spark"/></span><div><b>A good introduction is a great place to start.</b><span>Write an email that leads with what genuinely makes you relevant.</span></div><Button kind="secondary" onClick={() => setView("Discover")}>Find a founder <Icon name="arrow" size={15}/></Button></section></section>}
+
+        {view === "Discover" && <section className="browse-page"><div className="page-title-row"><div><div className="section-kicker">THE STARTUP LANDSCAPE</div><h1>Discover your next team</h1><p>Explore companies by fit, focus, and the people building them.</p></div><div className="import-controls"><label className="button button-secondary file-button"><Icon name="upload" size={16}/> Import CSV<input type="file" accept=".csv,text/csv" onChange={(e) => importCsv(e.target.files?.[0])}/></label><Button kind="outline" onClick={exportCsv}><Icon name="download" size={15}/> Export</Button></div></div><div className="search-filter-bar"><label className="browse-search"><Icon name="search"/><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search companies, founders, skills..."/><kbd>⌘ K</kbd></label><div className="filters"><Icon name="filter" size={16}/><select value={industry} onChange={(e) => setIndustry(e.target.value)}>{industries.map((x) => <option key={x}>{x}</option>)}</select><span/><select value={location} onChange={(e) => setLocation(e.target.value)}>{locations.map((x) => <option key={x}>{x}</option>)}</select></div></div><div className="result-meta"><span><b>{filtered.length}</b> startups <span>·</span> Sorted by best fit</span><span className="source-indicator"><i/> Curated sample · {companies.length} companies</span></div><div className="startup-grid">{filtered.map(({ startup, match }) => <StartupCard key={startup.id} startup={startup} score={match.score} saved={state.saved.includes(startup.id)} onOpen={() => setSelected(startup)} onSave={() => toggleSave(startup)}/>)}</div>{filtered.length === 0 && <Empty title="No startups found" text="Try a different search or clear one of your filters." action="Clear filters" onAction={() => { setQuery(""); setIndustry("All industries"); setLocation("All locations"); }}/>}</section>}
+
+        {view === "Saved founders" && <section className="browse-page"><div className="page-title-row"><div><div className="section-kicker">YOUR SHORTLIST</div><h1>Saved founders</h1><p>People and teams you want to learn more about.</p></div><Button onClick={() => setView("Discover")}><Icon name="plus" size={16}/> Discover founders</Button></div><div className="search-filter-bar"><label className="browse-search"><Icon name="search"/><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search your saved list..."/></label><div className="filters"><Icon name="filter" size={16}/><select value={industry} onChange={(e) => setIndustry(e.target.value)}>{industries.map((x) => <option key={x}>{x}</option>)}</select><span/><select value={location} onChange={(e) => setLocation(e.target.value)}>{locations.map((x) => <option key={x}>{x}</option>)}</select></div></div><div className="result-meta"><span><b>{filtered.length}</b> saved startups</span></div><div className="startup-grid">{filtered.map(({ startup, match }) => <StartupCard key={startup.id} startup={startup} score={match.score} saved onOpen={() => setSelected(startup)} onSave={() => toggleSave(startup)}/>)}</div>{filtered.length === 0 && <Empty title="Your shortlist is still open" text="Save interesting founders and their teams to build a shortlist here." action="Discover startups" onAction={() => setView("Discover")}/>}</section>}
+
+        {view === "Outreach" && <section className="outreach-page"><div className="page-title-row"><div><div className="section-kicker">THE RELATIONSHIP, NOT JUST THE EMAIL</div><h1>Your outreach</h1><p>Keep track of thoughtful first steps and what comes next.</p></div><Button onClick={() => setView("Discover")}><Icon name="plus" size={16}/> Start an introduction</Button></div><div className="pipeline-stats">{statusOptions.slice(0, 5).map((status) => <div key={status}><span>{status}</span><b>{state.drafts.filter((d) => d.status === status).length}</b></div>)}</div><div className="panel outreach-table"><div className="table-head"><span>FOUNDER / COMPANY</span><span>INDUSTRY</span><span>STATUS</span><span>LAST UPDATED</span><span/></div>{state.drafts.length ? state.drafts.filter((d) => d.status !== "Archived").map((draft) => { const startup = companies.find((x) => x.id === draft.startupId); if (!startup) return null; return <div className="table-row" key={draft.id}><button className="table-company" onClick={() => { setActiveDraft(draft); setShowCompose(true); }}><Mark name={startup.company_name}/><span><b>{startup.founder_name || "Founder unknown"}</b><small>{startup.company_name}</small></span></button><span className="table-industry">{startup.industry}</span><select className={`status-select status-${draft.status.toLowerCase().replaceAll(" ", "-")}`} value={draft.status} onChange={(e) => { const next = { ...draft, status: e.target.value as OutreachStatus, updatedAt: new Date().toISOString() }; upsertDraft(next); activity(`${startup.company_name} marked ${next.status.toLowerCase()}`); }} aria-label={`Status for ${startup.company_name}`}>{statusOptions.map((status) => <option key={status}>{status}</option>)}</select><span className="table-date">{new Date(draft.updatedAt).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}</span><button className="row-open" onClick={() => { setActiveDraft(draft); setShowCompose(true); }} aria-label="Open draft"><Icon name="arrow" size={15}/></button></div>; }) : <div className="table-empty"><span className="empty-icon"><Icon name="mail" size={21}/></span><strong>Your outreach pipeline is ready</strong><p>Start by finding a founder whose work connects with yours.</p><Button kind="secondary" onClick={() => setView("Discover")}>Explore founders <Icon name="arrow" size={14}/></Button></div>}</div><p className="outreach-footnote"><Icon name="clock" size={14}/> A test email is only sent to the email address on your profile. Contacted and Replied are manual tracking statuses.</p></section>}
+
+        {view === "My profile" && <section className="profile-page"><div className="page-title-row"><div><div className="section-kicker">A LITTLE CONTEXT GOES A LONG WAY</div><h1>Your profile</h1><p>Share what you’ve worked on and what you want to work on next.</p></div><Button onClick={() => { activity("Updated your candidate profile"); notify("Profile saved in this browser"); }}><Icon name="check" size={15}/> Save profile</Button></div><div className="profile-layout"><aside className="profile-menu"><span className="profile-avatar-large">{state.profile.name ? state.profile.name.split(" ").map((x) => x[0]).slice(0,2).join("").toUpperCase() : "Y"}</span><strong>{state.profile.name || "Your name"}</strong><span>{state.profile.email || "Add an email address"}</span><div className="completion-box"><div><span>Profile strength</span><b>{profileCompletion}%</b></div><div className="progress-track"><i style={{ width: `${profileCompletion}%` }}/></div><small>A more complete profile gives you more useful matches.</small></div><div className="profile-tabs">{["About you","Your experience","What you’re looking for"].map((x) => <button key={x} className={profileTab === x ? "profile-tab active" : "profile-tab"} onClick={() => setProfileTab(x)}>{x}<Icon name="arrow" size={14}/></button>)}</div></aside><div className="panel profile-form"><div className="form-section-heading"><div><h2>{profileTab}</h2><p>{profileTab === "About you" ? "A few basics help founders understand who you are." : profileTab === "Your experience" ? "Highlight the skills and work you’d like to bring to a team." : "Tell us what kinds of problems and places interest you."}</p></div><span className="private-note"><Icon name="check" size={13}/> Private to you</span></div><label className="resume-drop"><span className="resume-icon"><Icon name="upload" size={19}/></span><span><b>Have a resume? Add it as a starting point.</b><small>PDF only · We extract text locally in your browser. Review everything before saving.</small></span><span className="button button-outline">Upload PDF<input type="file" accept="application/pdf" onChange={(e) => onResume(e.target.files?.[0])}/></span></label><div className="form-grid">{profileTab === "About you" && <><Field label="Full name" value={state.profile.name} onChange={(v) => updateProfile("name",v)} placeholder="e.g. Ananya Rao"/><Field label="Email address" value={state.profile.email} onChange={(v) => updateProfile("email",v)} placeholder="you@example.com" type="email"/><Field label="Education" value={state.profile.education} onChange={(v) => updateProfile("education",v)} placeholder="Degree, institution, graduation year"/><Field label="Preferred locations" value={state.profile.locations} onChange={(v) => updateProfile("locations",v)} placeholder="Bengaluru, Mumbai, Remote" hint="Separate multiple locations with commas."/></>}{profileTab === "Your experience" && <><Field label="Skills" value={state.profile.skills} onChange={(v) => updateProfile("skills",v)} placeholder="React, TypeScript, Python, SQL" multiline hint="Add skills you can confidently discuss."/><Field label="Experience" value={state.profile.experience} onChange={(v) => updateProfile("experience",v)} placeholder="Internships, roles, or relevant experience" multiline/><Field label="Projects" value={state.profile.projects} onChange={(v) => updateProfile("projects",v)} placeholder="What did you build? What was your contribution?" multiline/></>}{profileTab === "What you’re looking for" && <><Field label="Preferred industries" value={state.profile.industries} onChange={(v) => updateProfile("industries",v)} placeholder="AI, developer tools, fintech" multiline hint="Separate multiple industries with commas."/><Field label="Career interests" value={state.profile.interests} onChange={(v) => updateProfile("interests",v)} placeholder="The problems, roles, and domains you care about" multiline/><div className="match-explainer"><span className="nudge-icon"><Icon name="chart"/></span><div><b>How your match score works</b><p>Skill overlap 35% · Industry interest 25% · Experience relevance 20% · Location 10% · Career interest 10%. Empty profile sections contribute zero until you add information.</p></div></div></>}</div><div className="form-footer"><span>Changes save automatically in this browser.</span><Button kind="secondary" onClick={() => { setProfileTab(profileTab === "About you" ? "Your experience" : profileTab === "Your experience" ? "What you’re looking for" : "About you"); }}>Continue <Icon name="arrow" size={14}/></Button></div></div></div></section>}
+      </div>
+    </main>
+    {selected && <StartupDetail startup={selected} score={scoreStartup(state.profile, selected)} saved={state.saved.includes(selected.id)} onClose={() => setSelected(null)} onSave={() => toggleSave(selected)} onDraft={() => createDraft(selected)}/>}
+    {showCompose && activeDraft && <ComposeModal draft={activeDraft} startup={companies.find((x) => x.id === activeDraft.startupId)!} aiStatus={aiStatus} testSending={testSending} onClose={() => { setShowCompose(false); setAiStatus(""); }} onChange={(field, value) => { const next = { ...activeDraft, [field]: value, updatedAt: new Date().toISOString() }; setActiveDraft(next); upsertDraft(next); }} onGenerate={generateWithAI} onSave={saveDraft} onCopy={copyDraft} onSendTest={sendTest}/>}
+    {searchOpen && <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setSearchOpen(false); }}><div className="command-modal"><div className="command-input"><Icon name="search"/><input autoFocus placeholder="Search companies, founders..." value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") setSearchOpen(false); }}/><kbd>ESC</kbd></div><span className="command-label">STARTUPS</span>{ranked.filter(({ startup }) => (startup.company_name + startup.industry + (startup.founder_name ?? "")).toLowerCase().includes(query.toLowerCase())).slice(0, 6).map(({ startup, match }) => <button className="command-result" key={startup.id} onClick={() => { setSearchOpen(false); setView("Discover"); setSelected(startup); }}><Mark name={startup.company_name}/><span><b>{startup.company_name}</b><small>{startup.founder_name} · {startup.location}</small></span><strong>{match.score}%</strong></button>)}<div className="command-footer"><span>Type to search</span><span>ESC to close</span></div></div></div>}
+    {toast && <div className="toast"><Icon name="check" size={16}/>{toast}</div>}
+  </div>;
+}
+
+function Stat({ label, value, detail, icon }: { label: string; value: string; detail: string; icon: string }) { return <article className="stat-card"><div className="stat-card-top"><span>{label}</span><i><Icon name={icon} size={16}/></i></div><div className="stat-number">{value}</div><small>{detail}</small></article>; }
+function StartupRow({ startup, score, onOpen }: { startup: Startup; score: number; onOpen: () => void }) { return <button className="startup-row" onClick={onOpen}><Mark name={startup.company_name}/><span className="row-company"><b>{startup.company_name}</b><small>{startup.industry} <i>·</i> {startup.location}</small></span><span className="row-desc">{startup.description}</span><span className={`row-score ${score >= 40 ? "score-good" : ""}`}>{score}% <small>match</small></span><Icon name="arrow" size={15}/></button>; }
+function StartupCard({ startup, score, saved, onOpen, onSave }: { startup: Startup; score: number; saved: boolean; onOpen: () => void; onSave: () => void }) { return <article className="startup-card"><div className="card-topline"><Mark name={startup.company_name}/><button className={`save-button ${saved ? "is-saved" : ""}`} onClick={onSave} aria-label={saved ? "Remove saved startup" : "Save startup"}><Icon name="bookmark" size={17}/></button></div><div className="card-company"><h3>{startup.company_name}</h3><span>{startup.founder_name?.split(/[&,]/)[0] ?? "Founder information unavailable"}</span></div><p className="card-description">{startup.description}</p><div className="tag-row"><span>{startup.industry}</span><span><Icon name="location" size={12}/>{startup.location}</span></div><div className="card-match"><div><b>{score}%</b><span> match</span></div><div className="match-track"><i style={{ width: `${score}%` }}/></div><button onClick={onOpen}>See why <Icon name="arrow" size={13}/></button></div></article>; }
+function Empty({ title, text, action, onAction }: { title: string; text: string; action: string; onAction: () => void }) { return <div className="empty-state"><span className="empty-icon"><Icon name="search" size={20}/></span><strong>{title}</strong><p>{text}</p><Button kind="secondary" onClick={onAction}>{action} <Icon name="arrow" size={14}/></Button></div>; }
+
+function StartupDetail({ startup, score, saved, onClose, onSave, onDraft }: { startup: Startup; score: ReturnType<typeof scoreStartup>; saved: boolean; onClose: () => void; onSave: () => void; onDraft: () => void }) {
+  return <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}><section className="detail-modal"><header className="detail-header"><button className="close-button" onClick={onClose} aria-label="Close"><Icon name="close"/></button></header><div className="detail-body"><div className="detail-company-top"><Mark name={startup.company_name}/><div><span className="section-kicker">FOUNDER PROFILE</span><h2>{startup.founder_name ?? "Founder information unavailable"}</h2><p>{startup.company_name} <span>·</span> Founder</p></div><span className={`detail-score ${score.score > 0 ? "" : "detail-score-empty"}`}>{score.score > 0 ? `${score.score}%` : "—"}<small>match</small></span></div><div className="detail-actions"><Button onClick={onDraft}><Icon name="mail" size={16}/> Generate email</Button><Button kind="outline" onClick={onSave}><Icon name="bookmark" size={15}/>{saved ? "Saved" : "Save founder"}</Button></div><div className="detail-section"><div className="detail-section-title"><h3>About {startup.company_name}</h3><a href={startup.website} target="_blank" rel="noreferrer">Company website <Icon name="external" size={13}/></a></div><p>{startup.description}</p><div className="detail-tags"><span>{startup.industry}</span><span><Icon name="location" size={13}/>{startup.location}</span><span>{startup.funding_stage ?? "Funding stage unknown"}</span></div></div><div className="detail-section match-breakdown"><div className="detail-section-title"><h3>Why this match</h3><span className="score-method">Explainable score · 100 points</span></div><div className="score-bars">{([["Skills",35,score.points.skills], ["Industry interests",25,score.points.industry], ["Experience",20,score.points.experience], ["Location",10,score.points.location], ["Career interests",10,score.points.career]] as const).map(([label, weight, points]) => <div className="score-bar-row" key={label}><span>{label}</span><div><i style={{ width: `${points / weight * 100}%` }}/></div><b>{points}/{weight} pts</b></div>)}</div><ul className="why-list">{score.reasons.map((reason) => <li key={reason}><Icon name={reason.startsWith("Your") || reason.startsWith(startup.industry) || reason.startsWith(startup.location) ? "check" : "spark"} size={14}/>{reason}</li>)}</ul></div><div className="detail-section"><div className="detail-section-title"><h3>Contact & links</h3><span className={`verified-tag ${startup.verification_status === "Needs review" ? "needs-review" : ""}`}><i/> {startup.verification_status}</span></div><div className="contact-grid"><a href={startup.website} target="_blank" rel="noreferrer"><Icon name="external" size={15}/><span><small>Website</small>{(() => { try { return new URL(startup.website).hostname.replace("www.", ""); } catch { return "Website unavailable"; } })()}</span></a>{startup.careers_url ? <a href={startup.careers_url} target="_blank" rel="noreferrer"><Icon name="external" size={15}/><span><small>Careers</small>Open roles</span></a> : <div className="contact-unknown"><Icon name="mail" size={15}/><span><small>Founder contact</small>Not publicly listed</span></div>}{startup.founder_linkedin ? <a href={startup.founder_linkedin} target="_blank" rel="noreferrer"><Icon name="external" size={15}/><span><small>LinkedIn</small>Founder profile</span></a> : <div className="contact-unknown"><Icon name="user" size={15}/><span><small>LinkedIn</small>Not verified</span></div>}</div>{startup.source_url ? <a className="source-link" href={startup.source_url} target="_blank" rel="noreferrer">View source used for this listing <Icon name="external" size={12}/><span>· {startup.verification_status}</span></a> : <span className="source-link">No source URL provided · Needs review</span>}</div></div></section></div>;
+}
+
+function ComposeModal({ draft, startup, aiStatus, testSending, onClose, onChange, onGenerate, onSave, onCopy, onSendTest }: { draft: Draft; startup: Startup; aiStatus: string; testSending: boolean; onClose: () => void; onChange: (field: "subject" | "body", value: string) => void; onGenerate: () => void; onSave: () => void; onCopy: () => void; onSendTest: () => void }) {
+  return <div className="modal-backdrop compose-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}><section className="compose-modal"><header className="compose-header"><div><span className="section-kicker">YOUR FIRST INTRODUCTION</span><h2>Write to {startup.founder_name?.split(/[&,]/)[0] ?? "the founder"}</h2><p>{startup.company_name} · Your draft stays yours to edit.</p></div><button className="close-button" onClick={onClose} aria-label="Close"><Icon name="close"/></button></header><div className="compose-recipient"><span>TO</span><b>{startup.founder_name || "Founder contact unknown"}</b><small>{startup.founder_email ? `${startup.verification_status === "Needs review" ? "Unverified imported contact · " : "Public contact · "}${startup.founder_email}` : "No verified founder email · copy the message to your own mail app"}</small></div><div className="compose-fields"><Field label="Subject" value={draft.subject} onChange={(v) => onChange("subject",v)}/><Field label="Message" value={draft.body} onChange={(v) => onChange("body",v)} multiline/></div><div className="compose-context"><Icon name="spark" size={15}/><span><b>Based on real context</b><small>Uses the details in your profile and this company listing. Review every line before you send.</small></span></div><div className="ai-feedback" aria-live="polite">{aiStatus && <><Icon name={aiStatus.includes("Generated") ? "check" : "spark"} size={14}/>{aiStatus}</>}</div><footer className="compose-footer"><Button kind="outline" onClick={onGenerate}><Icon name="spark" size={15}/> Regenerate</Button><div><Button kind="ghost" onClick={onCopy}><Icon name="mail" size={15}/> Copy</Button><Button kind="secondary" onClick={onSave}>Save draft</Button><Button onClick={onSendTest} disabled={testSending}>{testSending ? "Sending…" : "Send test to me"}</Button></div></footer><p className="send-disclaimer"><Icon name="check" size={13}/> Test sends are limited to your profile email and the server-configured test inbox. FOUNDR does not use founder contact fields as recipients.</p></section></div>;
+}

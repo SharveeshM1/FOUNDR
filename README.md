@@ -1,36 +1,199 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# FOUNDR
 
-## Getting Started
+FOUNDR is a browser-first workspace for discovering technology companies, comparing their work with a candidate profile, drafting founder introductions, and tracking outreach. It is a prototype: it has no accounts, shared database, live company feed, founder-email finder, or automatic outreach.
 
-First, run the development server:
+## Problem and workflow
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+Candidates often have to search fragmented company information and write each first introduction from scratch. FOUNDR brings a small company list, a transparent profile-based heuristic, editable email drafts, and manual outreach tracking into one local workspace.
+
+1. Add profile details manually or upload a text-based PDF.
+2. Review and edit the extracted profile fields.
+3. Search and filter company listings, then inspect the score breakdown and source link.
+4. Save companies and create, edit, regenerate, copy, and save outreach drafts.
+5. Track draft status manually. The optional test-send route is limited to a server-configured test inbox.
+
+The original assignment brief is not present in this repository, so this README describes the implementation that is present here rather than claiming how the initial brief was translated.
+
+## Features
+
+- Searchable startup list with industry/location filters, saved list, and detail view.
+- Browser-side score breakdown across five weighted profile categories.
+- Local PDF.js extraction for a possible name/email and text under recognized resume headings; extracted text is editable and should be checked.
+- Deterministic, data-based email template fallback when the configured Ollama endpoint is unavailable. Ollama generation is optional.
+- Editable, locally saved drafts, copy action, and manual status tracking.
+- RFC-style CSV import/export; incomplete rows are rejected, optional links must be HTTP(S), and imported rows are stored in browser `localStorage`.
+- Founder contact details are unknown unless explicitly present. No founder email is included in the seed data.
+
+## Screenshots
+
+No screenshots are committed. This section is reserved for captures made from a running, verified build; the landing illustration is explicitly labeled as an illustrative preview.
+
+## Technology
+
+| Area | Implementation |
+| --- | --- |
+| UI and routes | Next.js 16.5 App Router, React 19, TypeScript |
+| Styling | Tailwind CSS 4 is loaded through PostCSS; the current interface is primarily authored in `src/app/globals.css` |
+| Resume parsing | PDF.js `pdfjs-dist` 5.5.207, with its versioned worker in `public/` |
+| Matching | Deterministic client-side token overlap in `src/app/page.tsx` |
+| Persistence | Browser `localStorage`; no server database or account system |
+| Optional generation | `/api/generate-email` calls an Ollama-compatible `/api/chat` endpoint and falls back to a template |
+| Optional test mail | `/api/send-test-email` uses Nodemailer and an SMTP server configuration |
+| Deployment target | Vercel instructions below; no deployment has been performed or verified |
+
+The stack supports a small, low-infrastructure prototype: static seed data and browser state avoid a database service, while the optional model and SMTP integrations can remain disabled. This is an implementation rationale, not a record of historical design decisions.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Browser[Browser: Next.js UI] --> Seed[src/lib/startups.ts]
+  Browser --> Storage[localStorage: profile, saved, drafts, imports]
+  Browser --> PDF[PDF.js in browser]
+  Browser -->|profile and company context, without candidate email| Generate[/api/generate-email]
+  Generate -->|if configured and reachable| Ollama[Private Ollama endpoint]
+  Generate -->|otherwise| Template[Deterministic template]
+  Browser -->|profile inbox only| TestMail[/api/send-test-email]
+  TestMail -->|SMTP_TEST_RECIPIENT allowlist| SMTP[Configured SMTP server]
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+### Project structure
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```text
+src/
+  app/
+    api/generate-email/route.ts
+    api/send-test-email/route.ts
+    globals.css
+    layout.tsx
+    page.tsx
+  lib/
+    startups.ts
+    types.ts
+public/
+  pdf.worker.min.mjs
+  PDFJS-LICENSE.txt
+data/
+  startups.csv
+  startup-source-audit.csv
+docs/
+  PRODUCT-METHODOLOGY.md
+  QA-REPORT.md
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Startup sample and sourcing
 
-## Learn More
+The current client-side seed contains **40 records**: 32 records inherited from the existing repository and eight added with public references reviewed for this pass. It covers AI, generative AI, developer tools, SaaS, fintech, commerce, consumer technology, marketplace, insurance, mobility, deep tech, health technology, enterprise SaaS, and enterprise automation. The listings span Indian operating locations; Zeta’s listed headquarters is San Ramon, California, and is identified as such.
 
-To learn more about Next.js, take a look at the following resources:
+The inherited 32 records retain their existing `source_url` and are marked `Needs review`; their company/founder fields were not all independently rechecked during this pass. The source audit labels them accordingly. The eight added records have linked primary or reputable company/investor sources; source notes and corroborating URLs are in [`data/startup-source-audit.csv`](data/startup-source-audit.csv). The seed has 40 core-complete listing records (company name, website, industry, description, location, and source link). This completeness definition does not mean that optional founder or careers fields are present or independently verified.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Founder LinkedIn URLs and founder emails are null for all 40 records. Founder names are present for 38; two are unknown. Careers URLs are present for the eight newer entries and null on 32 inherited entries. This is a small sample, not an exhaustive or live database; office locations and source pages can change. The list is intended to surface technically oriented companies, not to imply that any company is hiring or has a suitable opening.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+- Dataset export: [`data/startups.csv`](data/startups.csv)
+- Source audit: [`data/startup-source-audit.csv`](data/startup-source-audit.csv)
+- Runtime data: [`src/lib/startups.ts`](src/lib/startups.ts)
 
-## Deploy on Vercel
+## Matching and personalization
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+The browser shows five weighted categories: skills 35%, industry interests 25%, experience and projects 20%, location 10%, and career interests 10%. Tokens from the profile are compared with tokens in the company’s industry and description. Category points are the matched input-token share multiplied by its weight; location contributes its full weight on a text match. Empty inputs contribute zero. The total is a heuristic for exploration, not a prediction of hiring likelihood. Token overlap does not understand synonyms or context.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Drafts use profile and startup fields currently in the workspace. The fallback template is deterministic and the draft remains editable. The model prompt instructs Ollama to use only supplied facts, but model output can still be wrong and must be reviewed. Candidate email is removed from generation requests. The app does not discover or infer founder email patterns.
+
+## Founder contact and email safety
+
+The seed has no founder email addresses. Unknown founder emails and LinkedIn URLs remain blank. Imported contact values are labeled as unverified until reviewed.
+
+The test-send UI sends to the candidate profile address, never to a founder-contact field. The API additionally requires `to`, `profileEmail`, and the server-side `SMTP_TEST_RECIPIENT` allowlist to match. Configure that allowlist only with an inbox you control. This is not account-level identity verification; anyone who can access an unprotected deployment may be able to use the configured test inbox. Do not set it to a founder address. Outreach status values such as `Contacted` and `Replied` are manual notes; FOUNDR does not send outreach or track replies.
+
+## Local setup
+
+Requirements: Node.js 20.19 or newer and npm.
+
+```bash
+npm ci
+cp .env.example .env.local
+npm run dev
+```
+
+Open `http://localhost:3000`. Ollama and SMTP are optional. Do not commit `.env.local` or expose private integration credentials using `NEXT_PUBLIC_*` variables.
+
+### Environment variables
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `OLLAMA_BASE_URL` | No | Private Ollama-compatible endpoint; defaults to `http://127.0.0.1:11434` |
+| `OLLAMA_MODEL` | No | Model name; defaults to `llama3.1` |
+| `SMTP_HOST` | Only for test email | SMTP server hostname |
+| `SMTP_PORT` | Only for test email | SMTP server port |
+| `SMTP_USER` | Only for test email | SMTP username |
+| `SMTP_PASSWORD` | Only for test email | SMTP password |
+| `SMTP_FROM` | Only for test email | Configured sender address |
+| `SMTP_TEST_RECIPIENT` | Only for test email | The one inbox the server permits as the test recipient; use an inbox you control |
+
+### Ollama
+
+1. Install and start [Ollama](https://ollama.com/download).
+2. Pull a model, for example `ollama pull llama3.1`.
+3. Set `OLLAMA_BASE_URL` and `OLLAMA_MODEL` in `.env.local`, then restart Next.js.
+4. Regenerate a draft and check the status shown by FOUNDR. When Ollama is unreachable or returns an unusable result, the route returns its template fallback.
+
+No model response was verified during this repository review. In hosted deployments, `127.0.0.1` refers to the application container; configure a private reachable endpoint and network controls.
+
+## CSV format
+
+Imports require `company_name` (or `name`), `industry`, `description`, and `location`. Optional columns are `website`, `founder_name`, `founder_linkedin`, `founder_email`, `careers_url`, `funding_stage`, and `source_url`. Quoted commas, escaped quotes, and quoted newlines are supported. Missing founder/contact values stay unknown; malformed non-empty URL fields are rejected. Repeated company names are skipped with a visible count. Imported rows are marked `Needs review` and persisted in this browser. Export includes the current browser dataset; test export/reimport skips duplicates.
+
+## Run checks
+
+```bash
+npm run lint
+npx tsc --noEmit
+npm run build
+```
+
+The build script uses Webpack (`next build --webpack`), which completed in the isolated verification environment. The default Turbopack build was blocked by that runner's worker/process permission restrictions.
+
+A record of this review and unresolved verification limits is in [`docs/QA-REPORT.md`](docs/QA-REPORT.md).
+
+## Deployment and GitHub
+
+No repository push or Vercel deployment has been performed. After reviewing and committing changes, create an empty GitHub repository and substitute its real owner/name:
+
+```bash
+# For a new local project only; this repository is already initialized.
+git init
+git add .
+git commit -m "Prepare FOUNDR prototype"
+git branch -M main
+git remote add origin https://github.com/<OWNER>/<REPOSITORY>.git
+git push -u origin main
+```
+
+To create and inspect a Vercel preview:
+
+```bash
+npx vercel login
+npx vercel link
+npx vercel env add OLLAMA_BASE_URL production
+npx vercel env add OLLAMA_MODEL production
+npx vercel deploy
+```
+
+Ollama settings are optional; leave them unset to use template generation. If configured, the endpoint must be private and reachable from the Vercel function; `127.0.0.1` points to that function's container. Do not configure SMTP on a public deployment until authentication, rate limits and account ownership checks are implemented. Review the preview, then deploy production only after approval with `npx vercel deploy --prod`.
+
+## Known limitations
+
+- No account system, server database, cross-device sync, or server-side profile persistence.
+- The 32 inherited company records have not all had their founder and description fields re-audited in this pass.
+- No verified founder email or LinkedIn contacts in the seed; no email discovery or verification integration.
+- PDF extraction is heading-based and may not work on image-only/scanned resumes. Review the result.
+- Match scoring is keyword overlap, not semantic or hiring-probability scoring.
+- The template generation route returned a synthetic fallback response; Ollama inference was not verified. Generated text needs human review.
+- SMTP is optional. With a synthetic allowlisted inbox and no credentials, unauthorized, mismatched and invalid recipients were rejected; the matching inbox was refused because SMTP credentials were absent. No email was sent. The allowlist does not provide authentication or rate limiting.
+- Lint, TypeScript, and the Webpack production build passed in an isolated local copy with dependencies installed from the lockfile. In the iCloud-backed checkout, commands stalled on file reads. The default Turbopack build hit a runner process/port permission error; see the QA report for details.
+- Browser checks covered text-PDF extraction for name/education, empty/broken PDF errors, profile persistence, quoted/multiline CSV import, duplicate/invalid/missing-column handling, export/reimport, save/remove, draft edit/copy/save, outreach status persistence, and discovery overflow at 390/768/1024/1440 px. Large PDFs, all extracted sections, all-screen visual review, and every responsive modal/table state remain unverified.
+- Source links and company details may change; the audit records which sources were newly reviewed and which are inherited.
+
+## Future improvements
+
+Refresh sourced company data periodically; add field-level source and verification history; support semantic matching and profile feedback; surface verified jobs and internships; add authenticated multi-user persistence; introduce privacy-reviewed contact enrichment; and add opt-in, consent-based reply tracking and follow-up suggestions.
