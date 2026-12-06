@@ -12,8 +12,6 @@ Candidates often have to search fragmented company information and write each fi
 4. Save companies and create, edit, regenerate, copy, and save outreach drafts.
 5. Track draft status manually. The optional test-send route is limited to a server-configured test inbox.
 
-The original assignment brief is not present in this repository, so this README describes the implementation that is present here rather than claiming how the initial brief was translated.
-
 ## Features
 
 - Searchable startup list with industry/location filters, saved list, and detail view.
@@ -21,12 +19,20 @@ The original assignment brief is not present in this repository, so this README 
 - Local PDF.js extraction for a possible name/email and text under recognized resume headings; extracted text is editable and should be checked.
 - Deterministic, data-based email template fallback when the configured Ollama endpoint is unavailable. Ollama generation is optional.
 - Editable, locally saved drafts, copy action, and manual status tracking.
-- RFC-style CSV import/export; incomplete rows are rejected, optional links must be HTTP(S), and imported rows are stored in browser `localStorage`.
+- Quoted-field CSV import/export with multiline cells; incomplete rows and malformed non-empty links are rejected, duplicate company names are skipped, and imports are stored in browser `localStorage`.
 - Founder contact details are unknown unless explicitly present. No founder email is included in the seed data.
 
 ## Screenshots
 
-No screenshots are committed. This section is reserved for captures made from a running, verified build; the landing illustration is explicitly labeled as an illustrative preview.
+Screenshots below are captured from a local production build and use the bundled sample data. Profile and outreach state shown is browser-local.
+
+| Workspace overview | Startup discovery |
+| --- | --- |
+| ![FOUNDR workspace overview](docs/screenshots/workspace.png) | ![FOUNDR startup discovery](docs/screenshots/discover.png) |
+
+| Startup details and match explanation | Draft editor |
+| --- | --- |
+| ![Startup detail and match breakdown](docs/screenshots/startup-detail.png) | ![FOUNDR draft editor](docs/screenshots/draft-editor.png) |
 
 ## Technology
 
@@ -41,7 +47,7 @@ No screenshots are committed. This section is reserved for captures made from a 
 | Optional test mail | `/api/send-test-email` uses Nodemailer and an SMTP server configuration |
 | Deployment target | Vercel instructions below; no deployment has been performed or verified |
 
-The stack supports a small, low-infrastructure prototype: static seed data and browser state avoid a database service, while the optional model and SMTP integrations can remain disabled. This is an implementation rationale, not a record of historical design decisions.
+The stack supports a small, low-infrastructure prototype: static seed data and browser state avoid a database service, while the optional model and SMTP integrations can remain disabled. Profile data, saved listings, drafts and imported companies use browser `localStorage`; this is not account-backed storage or suitable for shared-device confidentiality. This is an implementation rationale, not a record of historical design decisions.
 
 ## Architecture
 
@@ -77,9 +83,17 @@ data/
   startups.csv
   startup-source-audit.csv
 docs/
+  ARCHITECTURE.md
   PRODUCT-METHODOLOGY.md
   QA-REPORT.md
+  screenshots/
+    workspace.png
+    discover.png
+    startup-detail.png
+    draft-editor.png
 ```
+
+See [Architecture and data flows](docs/ARCHITECTURE.md) for the PDF and CSV pipelines, API behavior, persistence, and failure handling.
 
 ## Startup sample and sourcing
 
@@ -153,33 +167,23 @@ npm run build
 
 The build script uses Webpack (`next build --webpack`), which completed in the isolated verification environment. The default Turbopack build was blocked by that runner's worker/process permission restrictions.
 
-A record of this review and unresolved verification limits is in [`docs/QA-REPORT.md`](docs/QA-REPORT.md).
+There is no automated test suite or `test` script in this repository yet. The UI/API checks and their limits are recorded in [`docs/QA-REPORT.md`](docs/QA-REPORT.md).
 
-## Deployment and GitHub
+## GitHub and deployment
 
-No repository push or Vercel deployment has been performed. After reviewing and committing changes, create an empty GitHub repository and substitute its real owner/name:
-
-```bash
-# For a new local project only; this repository is already initialized.
-git init
-git add .
-git commit -m "Prepare FOUNDR prototype"
-git branch -M main
-git remote add origin https://github.com/<OWNER>/<REPOSITORY>.git
-git push -u origin main
-```
-
-To create and inspect a Vercel preview:
+The source is hosted at [github.com/SharveeshM1/FOUNDR](https://github.com/SharveeshM1/FOUNDR). A Vercel deployment has not been performed or verified. To create a Vercel preview from the repository:
 
 ```bash
 npx vercel login
 npx vercel link
-npx vercel env add OLLAMA_BASE_URL production
-npx vercel env add OLLAMA_MODEL production
 npx vercel deploy
 ```
 
 Ollama settings are optional; leave them unset to use template generation. If configured, the endpoint must be private and reachable from the Vercel function; `127.0.0.1` points to that function's container. Do not configure SMTP on a public deployment until authentication, rate limits and account ownership checks are implemented. Review the preview, then deploy production only after approval with `npx vercel deploy --prod`.
+
+## License
+
+No license file is included. The repository is public, but publication alone does not grant permission to reuse or redistribute its code. Choose a license only after deciding what reuse terms you want.
 
 ## Known limitations
 

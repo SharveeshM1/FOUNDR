@@ -1,7 +1,7 @@
 # FOUNDR QA record
 
 **Date:** 6 December 2026
-**Scope:** Repository review, reproducible data validation, lint/type/build checks, local production HTTP checks, synthetic browser flows, and source security review. No commit, push, or deployment was performed.
+**Scope:** Repository review, reproducible data validation, lint/type/build checks, local production HTTP checks, synthetic browser flows, and source security review. The repository is public on GitHub; no Vercel deployment was performed.
 
 ## Results by flow
 
@@ -20,6 +20,8 @@
 | Test-email restriction | Pass for fail-closed checks | With `SMTP_TEST_RECIPIENT=qa-inbox@example.test` and no SMTP credentials, unauthorized recipient, profile mismatch and invalid email returned 400; the matching test inbox returned 503 for missing SMTP credentials. No message was sent. SMTP success is intentionally untested. |
 | Production homepage | Pass | Built local copy served HTTP 200 with the expected FOUNDR title and prerender cache headers. This was a local isolated copy, not a Vercel deployment. |
 
+Screenshots in `docs/screenshots/` are genuine captures from the local production build with bundled sample data; they are not captures from a hosted deployment. The first draft capture exposed an empty-education comma, repeated spaces, and a trailing space in the founder greeting. The client template now formats the introduction without those artifacts; a fresh screenshot confirmed the corrected text.
+
 ## Checks and environment findings
 
 The repository sits in an iCloud File Provider location. `stat` and `fileproviderctl` identified source and dependency files as dataless, not downloaded placeholders; the apparent 536 MB `node_modules` tree had only about 1.2 MB allocated locally. A local temporary copy with dependencies installed from the existing lockfile avoided that I/O condition. Node samples showed blocking filesystem reads with little CPU use, consistent with hydration/read delays. This is the observed explanation for silent stalls; it does not prove a specific network or File Provider defect.
@@ -29,11 +31,13 @@ The repository sits in an iCloud File Provider location. `stat` and `fileprovide
 | `git diff --check` | Pass. |
 | Dataset integrity script using Python CSV/URL parsing | Pass: 40 matching IDs across runtime data, CSV and audit; 40 unique names/IDs; required core fields populated; 88 HTTP(S)-syntax-valid URLs. Reachability and factual accuracy are not implied. |
 | `npm run lint` in the iCloud-backed checkout | Stalled without diagnostics and was interrupted (exit 130). |
-| `npm run lint` in `/private/tmp/foundr-local` with lockfile-installed dependencies | Pass, exit 0 after correcting the hydration effect and PostCSS config warning. |
+| `npm ci --no-audit --no-fund` in `/private/tmp/foundr-audit` | Pass; npm reported peer-range warnings because ESLint 10 exceeds peer ranges advertised by some eslint-config-next plugins. |
+| `npm run lint` in `/private/tmp/foundr-audit` | Pass, exit 0. |
 | `npx --no-install next typegen` in the local copy | Pass, exit 0. |
 | `npx --no-install tsc --noEmit --pretty false` in the local copy | Pass, exit 0 after Next route type generation. The initial pre-typegen `LayoutProps` error was due to missing generated `.next/types`, not an app-source change. |
 | Default `npm run build` (Turbopack) in the local copy | Fail in this runner: Turbopack reported that its CSS/PostCSS worker could not create a process/bind a port (`Operation not permitted`). Retried with elevated execution and observed the same failure. |
-| `npm run build` in the local copy (the committed script adds `--webpack`) | Pass: optimized build compiled, TypeScript passed, static pages generated; `/` and `/_not-found` are static, both API routes dynamic. |
+| `npm run build` in `/private/tmp/foundr-audit` | Pass: optimized Webpack build compiled, TypeScript passed, static pages generated; `/` and `/_not-found` are static, both API routes dynamic. |
+| Automated test suite | Not configured | `package.json` has no `test` script or test framework. |
 | `npm run dev` in original checkout | Did not reach a usable browser session; a stale generated `.next/dev/lock` referenced a stopped process and was removed. A subsequent dev server became ready but requests stalled. A Webpack dev attempt also did not reach usable service. |
 | Original checkout TypeScript/build attempts | Silent and interrupted (exit 130); no pass claimed. |
 
