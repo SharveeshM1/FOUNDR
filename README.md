@@ -1,10 +1,10 @@
 # FOUNDR
 
-FOUNDR is a browser-first workspace for discovering technology companies, comparing their work with a candidate profile, drafting founder introductions, and tracking outreach. The prototype now includes live, India-filtered discovery from the public Y Combinator company index, best-effort source-cited founder profiles from accessible pages, and person-level keyword comparison when a founder biography is available. It has no accounts or shared database, and it never sends outreach to founders.
+FOUNDR is a browser-first workspace for discovering technology companies, comparing their work with a candidate profile, drafting founder introductions, and tracking outreach. It includes live, India-filtered discovery from the public Y Combinator company index, best-effort source-cited founder profiles from accessible pages, and person-level keyword comparison when a founder biography is available. It has no accounts or shared database, and it never sends outreach to founders. It does not currently discover job postings, provide a company-wide contact database, or automate job applications; those are future product directions, not implemented features.
 
 ## Problem and workflow
 
-Candidates often have to search fragmented company information and write each first introduction from scratch. FOUNDR brings a small company list, a transparent profile-based heuristic, editable email drafts, and manual outreach tracking into one local workspace.
+Candidates often have to search fragmented company information and write each first introduction from scratch. FOUNDR brings a small company list, a transparent profile-based heuristic, editable email drafts, and manual outreach tracking into one local workspace. The intended evolution is a candidate-first job outreach platform: discover actual roles as well as suitable teams, explain why they fit, and help a person prepare and manage careful, reviewed introductions.
 
 1. Add profile details manually or upload a text-based PDF.
 2. Review and edit the extracted profile fields.
@@ -98,7 +98,7 @@ docs/
     draft-editor.png
 ```
 
-See [Architecture and data flows](docs/ARCHITECTURE.md) for the PDF and CSV pipelines, API behavior, persistence, and failure handling. The [Proofr methodology](docs/PRODUCT-METHODOLOGY.md) explains sourcing, founder email evidence labels, matching, and the honest external-fee estimate per 1,000 records. It is ready to paste into a shareable Google Doc, but no Google Doc or share link was created in this workspace because Docs/Drive access is unavailable.
+See [Architecture and data flows](docs/ARCHITECTURE.md) for the PDF and CSV pipelines, API behavior, persistence, and failure handling. [Product methodology](docs/PRODUCT-METHODOLOGY.md) records the current implementation and a staged evolution plan. [Product research](docs/PRODUCT-RESEARCH.md) compares Mapped (mpped.com), Instantly, Smartlead, and lemlist using their public pages and documentation, with sources and a clear separation between observed capabilities and FOUNDR proposals. These documents are prepared as repository files; no Google Doc or share link was created.
 
 ## Startup sample and sourcing
 
@@ -176,7 +176,7 @@ npx tsc --noEmit --pretty false
 npm run build
 ```
 
-**Latest verified results (6 December 2026):** `npm test` passed **10 tests, 0 failed**. ESLint, Next route type generation, and TypeScript (`tsc --noEmit`) passed; the Webpack production build compiled successfully, passed its TypeScript step, and generated static pages. These checks ran in `/private/tmp/foundr-audit` after its source, tests, package manifest/lockfile, build configuration, and public assets were compared with this checkout. In the iCloud-backed checkout, lint stalled on file reads; earlier direct TypeScript/build attempts also stalled. The default Turbopack build has a separate runner process/port restriction. See [`docs/QA-REPORT.md`](docs/QA-REPORT.md) for commands, scope, and integration-test limits. A successful local build does not verify deployment.
+**Latest verified results (7 December 2026):** `npm test` passed **10 tests, 0 failed** in this checkout. ESLint, Next route type generation, TypeScript (`tsc --noEmit`), and the Webpack production build passed in `/private/tmp/foundr-audit`. Before those checks, source, tests, dependencies, configuration, and public assets were compared against this checkout; the only difference was the updated `src/app/page.tsx`, which was copied into the isolated validation copy. Direct lint and TypeScript-generation/check commands in the iCloud-backed checkout stalled without diagnostics. The default Turbopack build has a separate runner process/port restriction recorded in [`docs/QA-REPORT.md`](docs/QA-REPORT.md). A successful local build does not verify deployment.
 
 Discovery parsing, ranking, validation, robots, and email-pattern rules have automated Node tests. The UI/API checks and their limits are recorded in [`docs/QA-REPORT.md`](docs/QA-REPORT.md).
 
@@ -199,6 +199,7 @@ No license file is included. The repository is public, but publication alone doe
 ## Known limitations
 
 - No account system, server database, cross-device sync, or server-side profile persistence.
+- No live job-board or applicant-tracking-system integrations, job-posting ingestion, recruiter discovery workflow, or role-specific opportunity matching. The current finder searches a bounded set of YC-listed startups, not open jobs.
 - The 32 inherited company records have not all had their founder and description fields re-audited in this pass.
 - Live discovery is limited to YC-indexed startups; it is not a general-purpose web search engine.
 - Company site parsing is best effort, can miss founder identity and contact facts, and may surface ambiguous text. Accessible pages are subject to robots.txt, timeouts, size limits, and same-host-only link crawling.
@@ -213,4 +214,4 @@ No license file is included. The repository is public, but publication alone doe
 
 ## Future improvements
 
-Add additional open startup sources; improve founder-page extraction with a reviewed evaluation set; add per-source freshness checks; support semantic matching and profile feedback; add authenticated multi-user persistence; and introduce privacy-reviewed contact enrichment with opt-in, consent-based reply tracking.
+Add job and startup sources with role-level evidence; improve resume parsing and matching with a reviewed evaluation set; add per-source freshness checks; and support authenticated, privacy-reviewed persistence. Only after those foundations should FOUNDR consider consent-aware contact verification, user-authorized Gmail/Outlook integration, reply detection, and opt-in follow-up scheduling. The roadmap and architecture boundaries are in [Product methodology](docs/PRODUCT-METHODOLOGY.md) and [Product research](docs/PRODUCT-RESEARCH.md).

@@ -1,76 +1,184 @@
-# FOUNDR — Proofr internship methodology
+# FOUNDR product methodology
 
-*Google Docs–ready submission document. This text describes the repository implementation and checks completed in this workspace; it is not a claim of a deployed service or mailbox verification.*
+**Purpose:** Describe what the submitted application actually does, how public product research informs a responsible next architecture, and how FOUNDR could evolve into a candidate-first job outreach platform. Product capabilities marked **proposed** are not implemented.
 
-## Approach
+## 1. Problem statement
 
-FOUNDR is a browser-first prototype for helping a candidate turn a resume/profile into a shortlist of Indian startups and evidence-backed founder introductions. The workflow is: profile or resume → India-focused startup discovery → source-cited founder evidence → company and person-level keyword matching → editable outreach draft → manual pipeline tracking.
+Candidates looking for early-career opportunities often need to piece together company information, job signals, people to contact, and personal context across disconnected sources. They must then judge fit and write a credible introduction without overstating their experience. FOUNDR addresses part of this problem today: it helps a candidate explore a small set of technology startups, understand keyword-based company/person overlap, prepare an editable founder introduction, and manually track what they have done.
 
-The product aims to make relevance explainable. It does not automate outreach, claim hiring intent, or claim a founder email is deliverable. A candidate should review sources and each draft before taking any action.
+The current product does **not** find or verify open jobs, and a startup hiring signal is not proof of a suitable vacancy. The product opportunity is to extend the workflow from startup discovery to source-backed role discovery and candidate-controlled, role-specific outreach—not to turn the prototype into an autonomous bulk sender.
 
-## Data sourcing
+## 2. Target users
 
-The bundled dataset is a small starting catalog. The live discovery route consumes the public YC OSS JSON mirror (`https://yc-oss.github.io/api/companies/all.json`), filters to active records with an India location signal (India or a recognized Indian city), matches candidate terms against listed company text, removes duplicate domains/names, and ranks a bounded result set. It can return fewer than five companies or none when the index has no matching India-based results.
+**Primary user:** A student, recent graduate, or early-career candidate who wants to explore technology teams and initiate thoughtful conversations with founders or relevant employees.
 
-For each ranked company, FOUNDR reads the linked public YC profile and attempts a limited, same-host crawl of the company website. It checks `robots.txt` first and fails closed when robots cannot be fetched, respects disallow rules, limits response time and body size, and only follows a small number of relevant same-host links. Public founder names, roles, biographies, and email strings are retained with source URLs and discovery timestamps. Extraction is best effort; missing evidence means “not found in checked pages,” not that the information does not exist.
+**Future users:** Candidates applying to early-career jobs and internships who need role/company fit explanations, recruiter or hiring-contact context, and help managing reviewed outreach.
 
-The YC index is not a comprehensive Indian startup directory. It is the current accessible, no-key source. It can include international listings; the application deliberately excludes listings without an India location signal. When the index marks a company as hiring, FOUNDR shows that as a source signal only; it does not confirm an open internship or current vacancy. Each listed page remains the authority for the details FOUNDR shows.
+**Not the target today:** Sales teams, recruiters sourcing candidates, or users expecting an exhaustive job board, verified contact database, shared team CRM, automated application submission, or guaranteed interview outcomes.
 
-## Email-finding method
+## 3. Existing FOUNDR workflow (implemented)
 
-FOUNDR applies the following evidence labels:
+1. A candidate enters a profile manually or uploads a text-based PDF. PDF.js extracts text locally in the browser from up to eight pages; the candidate can inspect and edit the result.
+2. The candidate browses 40 bundled startup records, imports a CSV, or requests live discovery. The discovery route searches the public YC OSS company index, requires an India location signal, ranks against profile terms, and returns at most five results per run.
+3. The server checks permitted public YC/company pages for founder evidence and public email strings. Source links, timestamps, confidence, and crawl state are retained. MX lookup is only a domain mail-routing check. Inferred email patterns remain explicitly unverified.
+4. The browser computes an explainable weighted keyword-overlap score for companies and exact-term overlap when a founder biography is available. These are heuristics, not semantic or hiring-likelihood scores.
+5. The candidate creates or regenerates an editable draft. A deterministic template is available; an optional configured Ollama-compatible endpoint can generate text. Candidate email and discovered contacts are excluded from generation input.
+6. Saved companies, profile, drafts, activity, and manual outreach statuses persist in browser `localStorage`. An optional SMTP route can send only to one server-configured self-test inbox. FOUNDR does not send founder outreach, manage sequences, or detect replies.
 
-1. **Publicly disclosed:** an email string appears in visible page text or a `mailto:` link on a checked source. The source URL and time are retained. This does not prove the address belongs to a founder unless the page explicitly says so.
-2. **Inferred:** a possible address is constructed only when at least two public addresses at the same domain show the same first.last, first_last, or first-last local-part pattern. It is always marked low confidence and inferred, never verified.
-3. **Domain mail routing:** DNS MX lookup checks whether the domain advertises inbound mail routing. MX success says nothing about whether a specific mailbox exists or accepts messages. No MX record is recorded as such; transient lookup errors are not treated as proof that an address is invalid.
-4. **Mailbox verification:** not implemented. FOUNDR does not send SMTP `RCPT TO` probes, send messages to founders, or label a public/inferred address as verified or deliverable.
+Company fit is an explainable token-overlap heuristic weighted across skills (35%), industry interests (25%), experience/projects (20%), location (10%), and career interests (10%). Founder matching compares exact meaningful profile terms with an available public biography. Neither score is semantic matching or a hiring-likelihood prediction.
 
-Accordingly, public and inferred addresses remain **deliverability unknown**. This distinction is shown in the UI with provenance, confidence and timestamp. A true mailbox-level result would require an explicit, lawful verification provider or consent-based confirmation; neither is integrated.
+The bundled catalog has 40 records, including 32 inherited records marked `Needs review`; live discovery uses the YC OSS index and bounded robots-aware checks of public pages. Public email strings are sourced, not mailbox-verified. An inferred pattern requires at least two same-domain examples with a consistent pattern and remains low-confidence. MX lookup confirms mail routing for a domain only, not a recipient mailbox.
 
-## Matching and personalisation
+The current discovery path uses no paid search or email-verification provider, so its marginal external data/API fee is **$0 per 1,000 founder-profile records**. This is not a cost per 1,000 verified inboxes, and excludes hosting, bandwidth, compute, human review, engineering, and other operational costs. No production cost or mailbox-verification price is claimed.
 
-Company fit is an explainable token-overlap heuristic. It compares the candidate’s skills (35 points), industry interests (25), experience/projects (20), chosen location (10), and career interests (10) with company listing text and location. Missing fields contribute no points. It is not semantic matching, job matching, or a prediction of hiring likelihood.
+Implementation details and limits are in [ARCHITECTURE.md](./ARCHITECTURE.md), [README.md](../README.md), and the [QA record](./QA-REPORT.md).
 
-For a founder with a public biography, person-level matching compares meaningful exact terms in the candidate’s skills, experience, projects and interests with terms in that biography. The UI displays the matched-term count over the number of distinct profile terms (and the matching terms), rather than implying a hiring-fit percentage. If no usable biography or overlap exists, the UI says so and does not fabricate a score. This is a lightweight text comparison, not a judgement about personal fit.
+## 4. Mapped workflow understanding
 
-The draft addresses the selected founder by name when evidence is available. It may mention only an exact shared profile/bio term, otherwise it falls back to candidate and company context. The draft remains editable. Optional Ollama generation receives the selected founder evidence and source URL, but generated prose still needs human review; deterministic template generation remains the fallback. Candidate email is excluded from model requests. No founder email is used as a recipient.
+Mapped at [mpped.com](https://mpped.com/) is a candidate-recruiting workflow, not a generic sales engagement tool. Its public landing-page demo depicts resume/profile intake, extracting facts, ranking bankers/analysts by common connections, creating personal first-email drafts, and moving toward scheduled conversations. Its [FAQ](https://mpped.com/faq) describes user approval before sending through a connected Gmail or Outlook account, an outreach pipeline, meeting/calendar support, and follow-up emails presented as drafts after 7, 14, and 21 days while a contact remains in a Contacted state. The FAQ states that Gmail inboxes are not read and Outlook reply reading is optional.
 
-## Tools and AI used
+These are public-page and FAQ observations. The demo is illustrative, not independent evidence of backend behavior, profile coverage, deliverability, or results. FOUNDR should adopt the useful workflow principles—shared-context matching, source/profile review, human approval, and relationship tracking—while preserving its own India-focused startup identity and extending toward job/role discovery.
 
-- Next.js App Router, React and TypeScript for the web application and server routes.
-- `pdfjs-dist` for browser-side PDF text extraction; the parser is heading-based, bounded to a limited number of pages, and does not perform OCR.
-- A local CSV parser/exporter for startup records, with quoted field and multiline support.
-- Node built-in `fetch`, URL handling and DNS lookup for bounded public-source discovery and MX checks.
-- Optional Ollama chat endpoint for draft regeneration, configured with environment variables; deterministic local template fallback is used when the service errors or is unavailable. Model inference is not claimed without a successful configured runtime response.
-- Node’s built-in test runner for discovery parsing, India filtering, deduplication, person-level matching, robots rules, email evidence and URL safety.
-- Codex assisted with repository review and implementation. No other AI provider is required by the source code.
+## 5. Competitor analysis
 
-## Tech stack and architecture
+The researched products address different parts of the journey:
 
-The candidate workspace is a Next.js App Router client page. Static company seed records and the current user’s profile, saved IDs, drafts, activity and imported companies are held in browser `localStorage`; there is no account, server database, cross-device sync or shared tenant boundary.
+- **Mapped:** Candidate-focused people matching, commonality-based introductions, mailbox/calendar workflow, and networking pipeline. It is the closest interaction model for FOUNDR.
+- **Instantly:** B2B lead discovery, enrichment/verification, campaigns, warm-up, inbox management, and campaign analytics. This shows the operational breadth required for scaled outbound, not what FOUNDR needs to build first.
+- **Smartlead:** Campaign and mailbox infrastructure, lead verification, sender rotation/warm-up, unified inbox, and automation. Its architecture highlights sending limits, mailbox health, and reply attribution as first-class systems.
+- **lemlist:** Contact enrichment, email verification, personalized multichannel sequences, conditional follow-up, unified inbox, and deliverability tooling. It demonstrates how channel expansion and workflow branching compound product complexity.
 
-Server routes provide three functions: bounded startup discovery (`/api/discover`), draft generation (`/api/generate-email`), and a restricted test email (`/api/send-test-email`). Discovery streams progress and results as server-sent events, validates profile input, fetches the public index, filters/ranks India-based matches, extracts public evidence, observes robots rules, and performs MX lookup. Discovery failures return errors rather than synthetic companies. The email route has a deterministic template fallback around optional Ollama. The test email route is restricted to a server-configured test recipient; it is not an outreach route.
+The feature-by-feature evidence and official links are maintained in [PRODUCT-RESEARCH.md](./PRODUCT-RESEARCH.md). Vendor claims are not treated as independently verified performance results.
 
-PDF text is extracted in the browser, mapped into recognized resume sections, reviewed/edited by the candidate, and saved locally. CSV import parses quoted and multiline values, validates required fields and HTTP(S) URLs, and does not fill missing values with invented facts; export can be reimported. Browser storage is convenient for a single-user demo but is not durable production persistence.
+## 6. Feature comparison
 
-## Costs
+| Capability | FOUNDR today | Mapped public workflow | Sales engagement suites | FOUNDR direction |
+| --- | --- | --- | --- | --- |
+| Candidate profile | Manual/editable local fields; local PDF text extraction | Resume and profile answers | Usually lead/persona or sales-team profile | Reviewed, evidence-linked candidate profile with consent and deletion |
+| Discovery | YC-indexed startups with India signal; up to five per run | Bankers/analysts ranked by background | B2B contacts, accounts, or user-supplied leads | Actual jobs plus relevant companies and people |
+| Match reasons | Weighted text overlap and exact bio tokens | Shared school, activities, experience, and other connections | Campaign targeting and personalization data | Explainable role fit and contact relevance with source evidence |
+| Contacts | Public-page extraction; MX only; no mailbox verification | Professional profile data; user confirms address per FAQ | Enrichment/verification products vary by vendor | First-party/user-supplied or approved provider data with provenance |
+| Personalization | Editable template; optional Ollama; human review | Contextual first email; review before send | AI-assisted personalization at campaign scale | Grounded, source-linked drafts that require user approval |
+| Follow-up | Manual status only | Follow-up drafts and networking stages | Automated sequences and conditional workflows | User-approved reminders/drafts first; automation only with safeguards |
+| Email and replies | Self-test only; no inbox or reply integration | User mailbox send, optional reply visibility | Multiple mailboxes, warm-up, unified inbox, analytics | OAuth-authorized send/reply loop after privacy and safety work |
+| Persistence/analytics | Browser localStorage; manual statuses/activity | Account-backed pipeline and meeting workflow per FAQ | Campaign, inbox, and deliverability metrics | Authenticated records and outcome events; no vanity-only metrics |
 
-**Marginal discovery/enrichment provider fee: $0 per 1,000 founder-profile records in the current implementation**, because it uses the public YC OSS mirror, public web requests and DNS lookups without a paid search or email-verification API. Each discovery run returns at most five matched companies. If each company yields one founder, 1,000 founder records require at least 200 full batches (and more if a run returns fewer than five); multiple founders per company can reduce the number of company fetches. The same index is fetched per run.
+## 7. Technical architecture
 
-This figure is **not** a cost per 1,000 verified mailboxes. No mailbox verifier is integrated, so FOUNDR cannot provide a truthful price for 1,000 verified founder emails. The $0 figure excludes engineering/manual review time, hosting, compute, bandwidth, DNS-provider charges (if any), taxes, and opportunity costs. No deployed usage or invoice was available to measure these. Real operating cost is therefore `$0 external data/API fees + hosting/traffic + human review`; no production total is claimed.
+### Current architecture
 
-## Limitations and trade-offs
+- Next.js 16 App Router, React, TypeScript, and browser-local workspace state.
+- `src/app/api/discover/route.ts`: bounded live discovery and public-page extraction.
+- `src/app/api/generate-email/route.ts`: validated context, optional Ollama call, deterministic template fallback.
+- `src/app/api/send-test-email/route.ts`: optional Nodemailer route restricted to a server allowlisted self-test inbox.
+- `src/lib/discovery-core.mjs` and `generation-core.mjs`: pure ranking, parsing, matching, and validation logic.
+- No login, database, durable worker queue, job-posting source, Gmail/Outlook OAuth, mailbox verifier, inbox sync, campaign scheduler, or reply ingestion.
 
-- The live pool is limited to active, India-located companies represented in the YC public index and matching the candidate’s terms. It is not a general search engine, a complete India database, or proof that a company is hiring.
-- Founder identity/profile extraction depends on the public YC profile and accessible company pages. Some founders have no biography, and source markup can change. Person scores are unavailable without biography evidence.
-- Email pattern inference is speculative and can point to a nonexistent or unrelated inbox. No address is mailbox-verified. Do not use inferred emails for unsolicited contact.
-- Crawling is bounded and robots-aware, but a public page’s terms and applicable law still need review for any scaled or commercial use.
-- Resume parsing is not OCR and may miss content in image-only, unusually formatted, or unsupported PDFs. Candidate review is required.
-- CSV validation checks structure and URL syntax, not factual truth or link reachability.
-- Browser localStorage can be cleared and is accessible to scripts running in the same origin; do not enter sensitive personal data into an untrusted hosted instance.
-- Optional AI and email infrastructure depend on environment configuration. A working fallback does not mean Ollama inference or SMTP delivery was tested.
-- A Google Docs share link could not be produced in this workspace because no Docs session is connected and the Google Drive connector is disabled by the workspace administrator. This file is prepared for pasting into a shareable Google Doc; it is not itself a Google Doc link.
+### Proposed architecture
 
-## Beyond the product (brownie points)
+Keep the Next.js application and API together for the next increment. Add a dedicated Python/FastAPI service only if resume parsing, source connectors, or model/ML processing warrant a separate runtime; the current TypeScript routes are adequate for the existing prototype.
 
-A responsible next step is a small, human-reviewed Indian startup set with documented inclusion criteria and per-field citations, then measure source coverage and correction rates before expanding. For contact enrichment, compare consented mailbox confirmation and transparent provider results instead of treating MX as verification. Candidate feedback could improve matching only after opt-in, with clear deletion and retention controls. The current prototype intentionally does not send messages or automate follow-ups.
+For a production candidate product, add:
+
+- **PostgreSQL** for user-scoped candidates, profile versions, opportunities, companies, people, source evidence, contact states, match explanations, drafts, approvals, send/reply events, and notes.
+- **One durable background worker/queue** for source refresh, parsing, enrichment, and matching. Redis with a small worker framework is sufficient initially; require idempotent jobs, bounded retries, rate limits, progress state, and dead-letter visibility.
+- **Object storage only if needed** for user-approved resume retention; otherwise parse locally or discard source documents after extraction.
+- **Provider adapters** for job/company sources, approved contact verification, LLMs, Gmail/Microsoft OAuth, and calendar APIs. Each adapter must have explicit scopes, provenance, provider-specific failure states, and a replaceable interface.
+- **A model gateway/orchestrator** for evidence-bounded structured generation, prompt versioning, schema validation, cost/time budgets, and opt-out/provider controls.
+
+Do not add a vector database, event-stream platform, Kubernetes, or separate microservices before measured scale or functionality requires them.
+
+## 8. Data flow
+
+1. Candidate reviews a resume-derived profile and chooses which fields can be used for matching and generation.
+2. Source connectors fetch job/company records under source terms, rate limits, and robots rules. Normalize and deduplicate them; store source URL, observed time, expiry/freshness, and source-specific role status.
+3. Map each role to a company and, only when evidence supports it, a recruiter or relevant employee. Store evidence separately from inferred relations.
+4. Match candidate-to-role and candidate-to-person; persist reason codes, source evidence IDs, and model/ranker version so displayed explanations can be reproduced.
+5. Construct a minimal generation context from candidate-approved facts, role requirements, and cited recipient context. Generate a draft and keep it in review state.
+6. For future sending, obtain mailbox authorization, show the exact recipient/subject/body, require explicit approval, then write an idempotent send event.
+7. Process provider delivery/bounce/reply events; pause pending follow-ups on replies, opt-out, bounce, role closure, or manual stop. Keep uncertain classifications reviewable.
+8. Report meaningful outcomes such as conversation, meeting, referral, application, and source correction. Do not equate email opens with interest.
+
+## 9. AI and automation strategy
+
+Use deterministic extraction, validation, deduplication, and ranking wherever possible. LLMs can summarize a candidate-approved profile, normalize a role, propose match reasons, or draft text—but must not invent a vacancy, contact identity, shared background, or hiring interest. Persist the evidence and model/prompt versions used; validate structured output and display its source context.
+
+Automation should follow confidence and user impact: automatically refresh public sources and prepare drafts; ask a person to confirm uncertain identity/contact and approve every message. Future sequences should begin as reminders/drafts. Any later automated sending should be opt-in, low-volume, bounded by provider limits, pause on reply/bounce/opt-out, and have a global kill switch. No bulk sending is part of the current application.
+
+## 10. Email personalization strategy
+
+Every sentence should be grounded in one or more of:
+
+- candidate facts the candidate reviewed and approved;
+- job requirements or company facts with a current source;
+- recipient role or biography evidence with a direct source;
+- a clearly stated, non-inferred shared context.
+
+The draft should state why this specific role/team is relevant, offer one concise proof point, and make a low-pressure ask. Include citations or visible provenance in the review UI, avoid generic flattery and fabricated familiarity, and allow editing before any external action. If evidence is weak, say so and produce a neutral draft rather than inventing a hook. Preserve the current safeguard that candidate email and discovered contact fields are not sent to the LLM.
+
+## 11. Scalability considerations
+
+- Replace synchronous multi-site discovery with queued, per-source jobs and cached results; respect provider quotas, robots rules, and backoff.
+- Track freshness and record changes for roles/contacts so closed or stale opportunities are not repeatedly recommended.
+- Use database uniqueness constraints for normalized source IDs/domains and idempotency keys for imports, jobs, and sends.
+- Paginate/filter results server-side when the candidate and source catalog outgrow a browser payload.
+- Make background work observable with job status, timing, retries, source error counts, and cost per successful opportunity—not hidden failure or fabricated fallback data.
+- Introduce ranking/embeddings only after a reviewed evaluation set shows deterministic terms are inadequate; keep explanations and a rollback path.
+- Bound model tokens, request sizes, latency, and per-user usage. Cache reusable public-company context, not private candidate prompts across users.
+
+## 12. Security and privacy
+
+- Move from `localStorage` to authenticated, user-scoped persistence before supporting multiple users or sensitive resumes. Enforce server-side authorization on every read/write and tenant boundary.
+- Minimize resume and contact retention, encrypt sensitive data in transit and at rest, support export/deletion, and clearly state what leaves the browser.
+- Do not place OAuth tokens or service credentials in client code or `NEXT_PUBLIC_*`; encrypt refresh tokens and request only necessary provider scopes.
+- Treat public contact discovery as collection of personal data: use lawful sources, respect site terms/robots and deletion/opt-out requests, retain field-level provenance, and never describe MX as mailbox verification.
+- Protect source fetchers against SSRF, unsafe redirects, oversized responses, and excessive request rates. Keep existing same-host, public-address, timeout, response-size, and robots checks under regression tests.
+- Require CSRF protection, rate limits, abuse monitoring, explicit recipient confirmation, and auditable approval before enabling any user-mailbox send route.
+- Do not share candidate documents or contact data with an LLM provider without clear disclosure and consent; configure retention/training controls where available.
+
+## 13. Technical trade-offs
+
+- **Next.js now vs. FastAPI later:** one runtime is easier to operate and already works. Python is justified if parsing/ML/data tooling becomes valuable enough to pay for a second service and deployment boundary.
+- **Keyword matching vs. semantic models:** current scoring is cheap and explainable but misses synonyms/context. Semantic ranking may improve recall but adds evaluation, cost, privacy, and explanation risks.
+- **Public pages vs. paid data:** current discovery is no-key and avoids provider fees but is narrow and best-effort. Paid enrichment may improve coverage but brings cost, licensing, accuracy, and personal-data obligations.
+- **Browser storage vs. PostgreSQL:** local state is easy for a prototype and keeps data off the server, but is not durable, shared, authenticated, or suitable for production confidentiality.
+- **Manual review vs. automation:** human approval slows throughput but fits career outreach, where mistaken identity or tone has personal consequences.
+- **More channels vs. focus:** phone/LinkedIn/WhatsApp may raise response opportunities but greatly expand permissions, compliance, and user-expectation surface. Start with email and a manual reminder flow.
+
+## 14. Limitations
+
+- Current live discovery is limited to the public YC index and at most five India-signal results per request; it does not search job boards or establish that a vacancy is open.
+- Existing seed data is small; 32 inherited records are explicitly marked `Needs review`.
+- Founder extraction is heuristic and partial. MX confirms domain routing only; individual email existence/deliverability is not verified.
+- Profile parsing is local, heading-based, and not OCR. The candidate must review extracted fields.
+- Company/person matching uses exact keyword overlap, not semantic relevance or probability of being hired.
+- Ollama generation is optional and environment-dependent; deterministic fallback does not verify model output quality.
+- Workspace state is browser-local and can be lost; there is no account, database, sync, or cross-device backup.
+- Outreach statuses are manual. The SMTP route is a self-test only; there are no authenticated user mailboxes, founder sends, follow-up schedules, reply detection, or delivery analytics.
+- Competitor descriptions reflect public vendor marketing/help pages consulted on 7 December 2026 and can change. They do not prove comparative outcomes or compliance.
+
+## 15. Future product roadmap
+
+### Stage 1 — Improve the existing workflow
+
+Keep source evidence visible, improve draft quality from reviewed data, make the outreach table identify the exact person a draft targets, clarify empty states, and expand tests for profile/draft edge cases. Maintain honest status labels and keep all founder outreach manual.
+
+### Stage 2 — Role discovery and fit
+
+Define a normalized job/opportunity schema. Integrate one permitted source; add role freshness/closure, source citations, candidate-to-role matching, and a reviewed quality evaluation. Do not treat company hiring flags as actual job openings.
+
+### Stage 3 — Accounts and durable workspace
+
+Add authentication, PostgreSQL persistence, user-scoped profile/draft/saved-role data, encrypted sensitive fields, export/deletion, retention controls, and audit history.
+
+### Stage 4 — Trustworthy contact and drafting
+
+Add recruiter/contact identification only from permitted sources, optional reviewed verification provider, provenance/confidence labels, consent controls, evidence-linked personalization, and human-reviewed draft states.
+
+### Stage 5 — User-authorized outreach
+
+Add Gmail/Microsoft OAuth, explicit send approval, safe volume limits, idempotent send events, mailbox disconnect/revocation, bounce/reply detection, and a stop/suppression mechanism. Begin with user-created follow-up reminders/drafts; consider automation only after reply, opt-out, and safety behavior is validated.
+
+### Stage 6 — Outcome feedback
+
+Track replies, conversations, referrals, interviews, applications, and user corrections with consent. Use opt-in feedback to improve ranking and source quality; do not train on private candidate data by default.
