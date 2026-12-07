@@ -42,7 +42,35 @@ export type Startup = {
 
 export type OutreachStatus = "Draft" | "Ready" | "Test sent" | "Contacted" | "Replied" | "Archived";
 export type Draft = { id: string; startupId: string; founderName?: string; subject: string; body: string; status: OutreachStatus; updatedAt: string };
-export type AppState = { profile: Profile; saved: string[]; drafts: Draft[]; activity: string[] };
+export type JobOpportunity = {
+  id: string;
+  title: string;
+  company: string;
+  location: string;
+  description: string;
+  listingUrl: string;
+  sources: Array<{ name: "Remotive" | "Arbeitnow"; url: string }>;
+  createdAt: string | null;
+  employmentType: "internship" | "full-time" | "part-time" | "contract" | "unspecified";
+  workMode: "remote" | "hybrid" | "onsite" | "unspecified";
+  tags: string[];
+  salary: string | null;
+};
+export type SavedJobStatus = "Shortlisted" | "Applied" | "Contacted" | "Interviewing" | "Rejected" | "Archived";
+export type SavedJob = { opportunity: JobOpportunity; status: SavedJobStatus; savedAt: string; notes: string; lastInteractionAt: string };
+export type OpportunityMatch = {
+  score: number | null;
+  coverage: number;
+  dimensions: Record<"skills" | "experience" | "projects" | "education", { score: number | null; matched: string[]; terms: string[] }>;
+  jobSkills: string[];
+  matchedSkills: string[];
+  missingSkills: string[];
+  strengths: string[];
+  concerns: string[];
+  freshness: { state: "recent" | "aging" | "stale" | "unknown"; ageDays: number | null };
+  recommendedAction: string;
+};
+export type AppState = { profile: Profile; saved: string[]; drafts: Draft[]; activity: string[]; savedJobs: SavedJob[]; dismissedJobIds: string[] };
 
 export const emptyProfile: Profile = {
   name: "", email: "", education: "", experience: "", skills: "", industries: "", locations: "", interests: "", projects: "",

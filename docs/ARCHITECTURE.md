@@ -1,6 +1,6 @@
 # FOUNDR architecture and data flows
 
-FOUNDR is a single-user, browser-first prototype built with the Next.js App Router. It includes a live YC-index discovery endpoint and best-effort, source-cited company-page extraction; it does not imply complete startup coverage, verified inboxes, accounts, server-side user storage, or automatic founder outreach.
+FOUNDR is a single-user, browser-first prototype built with the Next.js App Router. It includes live job listings from two public APIs, a YC-index startup discovery endpoint, and best-effort source-cited company-page extraction; it does not imply complete job/startup coverage, verified inboxes, accounts, server-side user storage, or automatic outreach.
 
 ## Components
 
@@ -18,6 +18,12 @@ flowchart LR
   D -->|public JSON company index| YC[yc-oss/api mirror]
   D -->|robots-checked company pages| W[Company home, About and Team pages]
   D -->|public MX lookup| DNS[DNS resolver]
+  B -->|GET; candidate profile is not included| J[GET /api/jobs/discover]
+  J -->|six-hour cache revalidation| R[Remotive public jobs API]
+  J -->|six-hour cache revalidation| A[Arbeitnow public jobs API]
+  J -->|normalized, source-cited listings| B
+  B -->|profile evidence + job listing| M[Local deterministic job matcher]
+  M -->|save/dismiss/status/notes| L
 ```
 
 ### Frontend
@@ -26,11 +32,15 @@ flowchart LR
 - `src/lib/startups.ts` supplies the bundled typed seed dataset; `src/lib/types.ts` defines profile, startup, draft, and workspace types.
 - `src/app/globals.css` contains the interface styles and responsive breakpoints. The project imports Tailwind CSS 4 through PostCSS, though the interface is primarily custom CSS.
 - The Discover view calls `/api/discover`, reports loading/completion/errors, merges unique results into browser storage, and shows evidence in the startup detail view.
+- The Job matches view calls `/api/jobs/discover` without sending candidate profile data. It reports per-source availability and partial failures, filters normalized listings, and computes match details locally.
+- Saved jobs use browser-local status, notes, save time, and last-interaction time. Invalid persisted opportunity records are skipped; listing and source links are restricted to known HTTPS provider hosts before they can render.
 - Navigation between landing and workspace views is in-memory UI state; there are no separate page URLs for each workspace screen.
 
 ## Data storage
 
 The profile, saved startup IDs, drafts, activity items, and user-imported startup rows are stored in browser `localStorage`. The bundled seed is imported from TypeScript. Custom startup imports are persisted separately and combined with the seed at runtime.
+
+Saved jobs and dismissed job IDs also use browser `localStorage`. Each saved job stores a snapshot of the normalized listing, provider sources, manual status, notes, and local timestamps. Records loaded from storage are checked for supported fields, status values, valid dates, and HTTPS links on the Remotive/Arbeitnow host allowlist. Job listings are fetched again on demand; saved records are not synchronized or server-refreshed.
 
 There is no account system, database, cross-device sync, server-side profile persistence, or encryption layer. Browser storage can be cleared and is readable by scripts executing in the same origin. Treat this as a local prototype, not confidential multi-user storage.
 
@@ -51,6 +61,22 @@ Empty text PDFs and parsing failures show a user-facing message. This is text ex
 4. New rows are added to runtime data and persisted in localStorage. Export serializes the current combined startup list as CSV and triggers a browser download. Reimport into that browser skips matching names.
 
 This is client-side processing only. Imported data is not uploaded to a server, verified, or synchronized.
+
+## Job source and discovery pipeline
+
+1. The browser issues `GET /api/jobs/discover`; the route does not accept or forward the candidate profile.
+2. The server concurrently requests `https://remotive.com/api/remote-jobs?limit=100` and `https://www.arbeitnow.com/api/job-board-api?page=1`. Both use a 10-second timeout, redirect rejection, JSON validation, and an 8 MB response cap. Remotive uses six-hour fetch revalidation. Arbeitnow's raw response can exceed Next.js's 2 MB fetch-cache limit, so its request uses `no-store`; normalized results are cached with `unstable_cache` for six hours instead.
+3. Remotive and Arbeitnow records are normalized into `JobOpportunity` values. Only listings with supported source-host HTTPS URLs and target engineering role titles are retained. HTML descriptions are cleaned and bounded. Arbeitnow's cached output is capped at 50 relevant records to keep the serialized cache value bounded. Unsupported or incomplete data is not replaced with sample listings.
+4. Results from both sources are deduplicated by normalized company, title, and location; source citations are merged. A failed provider is reported while successful-provider results remain available. If both fail, the route returns 503.
+5. The browser shows provider availability and result freshness, and links users to the original listing. Remotive's documentation states that its jobs are delayed by 24 hours and requires Remotive attribution and direct listing links. Arbeitnow's publisher describes a keyless public API and asks commercial users to contact it; verify current terms before commercial use.
+
+The route calls two hard-coded external providers; it is not a generalized connector framework. There is no API key configuration. Work mode is only labeled remote when the source explicitly marks it remote or provides the remote-job feed; `remote: false` is not treated as onsite evidence. Missing dates remain unknown, and an old listing is flagged for verification rather than declared closed.
+
+## Job profile matching
+
+The browser uses `src/lib/jobs-core.mjs` to match returned job data with the profile. A bounded skill vocabulary/alias map extracts skills from the profile's Skills field and role listing. Skills score uses the portion of recognized listing skills present in the profile's Skills field. Experience and project dimensions compare normalized meaningful tokens with listing text; education is scored only when the listing contains explicit education/qualification phrasing the matcher recognizes.
+
+The four weights are skills 45%, experience 25%, projects 20%, and education 10%. Dimensions without sufficient data are omitted and the remaining weights normalized; the UI also shows scoring coverage. The result includes recognized skills, matched/missing skills, reasons, concerns, freshness and a suggested next step. No LLM, embedding model, recruiter data, external profile enrichment or hiring-probability model is used. This explainable term-overlap score can miss synonyms and context.
 
 ## Matching and draft generation
 
@@ -82,5 +108,6 @@ The route has no authentication or rate limiting. If enabled on a public deploym
 - CSV structural, required-field, duplicate, and invalid URL outcomes are surfaced to the user; failed imports do not append partial rows.
 - Generation API validates required startup context and falls back on model/network/response errors. A successful Ollama inference has not been verified.
 - Discovery validates bounded profile text and emits explicit index errors; site crawl failures are retained as status values instead of replaced with synthetic founder/contact data. Robots restrictions are respected.
+- Job discovery validates each provider response and listing URL, limits requests and payload size, returns partial-source warnings, and fails with 503 if both providers fail. The browser keeps the candidate profile local and displays loading, empty, stale/undated and error states.
 - The SMTP route returns disabled, validation, configuration, and delivery error responses without exposing credential values. A live send has not been attempted.
-- External services are the public YC mirror, robots-permitted company sites, DNS, optional Ollama, and optional SMTP. There is no paid contact provider, database, analytics, or reply-tracking integration.
+- External services are the public YC mirror, Remotive and Arbeitnow job APIs, robots-permitted company sites, DNS, optional Ollama, and optional SMTP. There is no paid contact provider, database, analytics, recruiter discovery, job-specific email, or reply-tracking integration.

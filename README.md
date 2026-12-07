@@ -1,6 +1,6 @@
 # FOUNDR
 
-FOUNDR is a browser-first workspace for discovering technology companies, comparing their work with a candidate profile, drafting founder introductions, and tracking outreach. It includes live, India-filtered discovery from the public Y Combinator company index, best-effort source-cited founder profiles from accessible pages, and person-level keyword comparison when a founder biography is available. It has no accounts or shared database, and it never sends outreach to founders. It does not currently discover job postings, provide a company-wide contact database, or automate job applications; those are future product directions, not implemented features.
+FOUNDR is a browser-first career discovery workspace for finding relevant technology jobs and startups, comparing listings with a candidate profile, drafting founder introductions, and tracking opportunities. It fetches real listings from Remotive and Arbeitnow through a server route, ranks relevant engineering roles with explainable profile evidence, and keeps saved roles and notes in browser storage. Its existing India-filtered YC discovery and founder workflow remain available. It has no accounts or shared database, and it does not send job outreach or submit applications.
 
 ## Problem and workflow
 
@@ -10,7 +10,9 @@ Candidates often have to search fragmented company information and write each fi
 2. Review and edit the extracted profile fields.
 3. Search and filter company listings, then inspect the score breakdown and source link.
 4. Save companies and create, edit, regenerate, copy, and save outreach drafts.
-5. Track draft status manually. The optional test-send route is limited to a server-configured test inbox.
+5. Discover live AI, ML, software, backend and related engineering listings; filter by location, work mode, employment type and posting freshness.
+6. Review why a role matches, inspect skill gaps and source evidence, save or dismiss roles, and track application status and notes locally.
+7. Track founder-draft status manually. The optional test-send route is limited to a server-configured test inbox.
 
 ## Features
 
@@ -26,6 +28,10 @@ Candidates often have to search fragmented company information and write each fi
 - Surface a YC listing's hiring signal when present. This is a lead for the candidate to verify, not confirmation of an open role.
 - Inspect founder roles and available public biographies, source links, confidence, timestamps, MX lookup results, and explicitly inferred (never verified) email-pattern candidates.
 - Selected-founder drafts use a short, normalized excerpt of the candidate and company context; evidence-backed shared terms are used only when exact meaningful terms overlap.
+- Job discovery queries the public Remotive and Arbeitnow APIs server-side, normalizes and deduplicates permitted role listings, and links each result to its source.
+- Job matches explain skills, experience, projects and explicit education overlap. Missing profile dimensions are excluded from the weighted score; the score is not a hiring prediction.
+- Listing dates and work modes are shown only when supported by source data. Listings older than 14 or 30 days are flagged for verification, not asserted closed.
+- Saved and dismissed jobs, manual application statuses, notes and interaction timestamps are kept in browser `localStorage`; no application is submitted and no job email is sent.
 
 ## Screenshots
 
@@ -46,8 +52,9 @@ Screenshots below are captured from a local production build and use the bundled
 | UI and routes | Next.js 16.5 App Router, React 19, TypeScript |
 | Styling | Tailwind CSS 4 is loaded through PostCSS; the current interface is primarily authored in `src/app/globals.css` |
 | Resume parsing | PDF.js `pdfjs-dist` 5.5.207, with its versioned worker in `public/` |
-| Matching | Deterministic client-side token overlap in `src/app/page.tsx` |
-| Persistence | Browser `localStorage`; no server database or account system |
+| Matching | Deterministic, explainable company and job matching in browser-side libraries |
+| Persistence | Browser `localStorage` for profile, founder workflow, saved jobs, statuses and notes; no server database or account system |
+| Job data | Next.js route handler queries public Remotive and Arbeitnow endpoints with six-hour server caching; no API keys |
 | Optional generation | `/api/generate-email` calls an Ollama-compatible `/api/chat` endpoint and falls back to a template |
 | Optional test mail | `/api/send-test-email` uses Nodemailer and an SMTP server configuration |
 | Deployment target | Vercel instructions below; no deployment has been performed or verified |
@@ -66,6 +73,11 @@ flowchart LR
   Generate -->|otherwise| Template[Deterministic template]
   Browser -->|profile inbox only| TestMail[/api/send-test-email]
   TestMail -->|SMTP_TEST_RECIPIENT allowlist| SMTP[Configured SMTP server]
+  Browser -->|job request; profile stays local| Jobs[/api/jobs/discover]
+  Jobs -->|six-hour cached public listings| Remotive[Remotive API]
+  Jobs -->|six-hour cached public listings| Arbeitnow[Arbeitnow API]
+  Browser -->|normalize match explanations| Match[Local opportunity matching]
+  Match -->|saved roles, notes, status| Storage
 ```
 
 ### Project structure
@@ -74,13 +86,17 @@ flowchart LR
 src/
   app/
     api/generate-email/route.ts
+    api/jobs/discover/route.ts
     api/send-test-email/route.ts
     globals.css
     layout.tsx
     page.tsx
   lib/
     startups.ts
+    jobs-core.mjs
     types.ts
+tests/
+  jobs.test.mjs
 public/
   pdf.worker.min.mjs
   PDFJS-LICENSE.txt
@@ -114,9 +130,11 @@ Founder LinkedIn URLs and founder emails are null for all 40 records. Founder na
 
 ## Matching and personalization
 
-The browser shows five weighted categories: skills 35%, industry interests 25%, experience and projects 20%, location 10%, and career interests 10%. Tokens from the profile are compared with tokens in the company’s industry and description. Category points are the matched input-token share multiplied by its weight; location contributes its full weight on a text match. Empty inputs contribute zero. The total is a heuristic for exploration, not a prediction of hiring likelihood. Token overlap does not understand synonyms or context.
+For startup matching, the browser shows five weighted categories: skills 35%, industry interests 25%, experience/projects 20%, location 10%, and career interests 10%. Tokens from the profile are compared with tokens in the company’s industry and description. Category points are the matched input-token share multiplied by its weight; location contributes its full weight on a text match. Empty inputs contribute zero. The total is a heuristic for exploration, not a prediction of hiring likelihood.
 
-Drafts use profile and startup fields currently in the workspace. The fallback template is deterministic and the draft remains editable. The model prompt instructs Ollama to use only supplied facts, but model output can still be wrong and must be reviewed. Candidate email is removed from generation requests.
+For job matching, the browser compares recognized skills and phrase aliases, shared terms in experience/projects, and explicitly stated education requirements. Job dimensions use weights of skills 45%, experience 25%, projects 20%, and education 10%; unavailable dimensions are excluded and the remaining weights are normalized. The UI shows coverage, strengths, gaps, caveats, posting freshness and a suggested next step. This is deterministic token/alias matching, not embedding-based semantic matching or a hiring prediction.
+
+Startup drafts use profile and startup fields currently in the workspace. The fallback template is deterministic and the draft remains editable. The model prompt instructs Ollama to use only supplied facts, but model output can still be wrong and must be reviewed. Candidate email is removed from generation requests. Job-specific recruiter discovery and job email generation are not implemented.
 
 ## Founder contact and email safety
 
@@ -151,7 +169,7 @@ Open `http://localhost:3000`. Ollama and SMTP are optional. Do not commit `.env.
 | `SMTP_FROM` | Only for test email | Configured sender address |
 | `SMTP_TEST_RECIPIENT` | Only for test email | The one inbox the server permits as the test recipient; use an inbox you control |
 
-Discovery requires no API key. The server must be able to reach `https://yc-oss.github.io/api/companies/all.json`, public company websites, and DNS. Network failures are surfaced; no fallback or fabricated startup records are returned.
+Discovery requires no API key. The server must be able to reach `https://yc-oss.github.io/api/companies/all.json`, public company websites, DNS, `https://remotive.com/api/remote-jobs`, and `https://www.arbeitnow.com/api/job-board-api`. Remotive results use six-hour fetch caching. Arbeitnow's larger raw response is fetched without the fetch data cache, normalized to at most 50 relevant listings, then cached for six hours. Job-source failures are shown explicitly; if one source is unavailable, the other source can still provide results. No sample job listings are substituted.
 
 ### Ollama
 
@@ -176,7 +194,7 @@ npx tsc --noEmit --pretty false
 npm run build
 ```
 
-**Latest verified results (7 December 2026):** `npm test` passed **10 tests, 0 failed** in this checkout. ESLint, Next route type generation, TypeScript (`tsc --noEmit`), and the Webpack production build passed in `/private/tmp/foundr-audit`. Before those checks, source, tests, dependencies, configuration, and public assets were compared against this checkout; the only difference was the updated `src/app/page.tsx`, which was copied into the isolated validation copy. Direct lint and TypeScript-generation/check commands in the iCloud-backed checkout stalled without diagnostics. The default Turbopack build has a separate runner process/port restriction recorded in [`docs/QA-REPORT.md`](docs/QA-REPORT.md). A successful local build does not verify deployment.
+**Latest verified results (7 December 2026):** the full test suite passed **21 tests, 0 failed**. ESLint (no warnings), Next route type generation, TypeScript (`tsc --noEmit`), and the Webpack production build passed in `/private/tmp/foundr-audit` after the changed UI, API route, shared types, matching library and tests were synchronized there. The build generated four dynamic API routes and no cache-size warning. Direct lint in this iCloud-backed checkout stalled without diagnostics. The prior default Turbopack runner limitation is recorded in [`docs/QA-REPORT.md`](docs/QA-REPORT.md). A successful local build does not verify deployment.
 
 Discovery parsing, ranking, validation, robots, and email-pattern rules have automated Node tests. The UI/API checks and their limits are recorded in [`docs/QA-REPORT.md`](docs/QA-REPORT.md).
 
@@ -199,7 +217,11 @@ No license file is included. The repository is public, but publication alone doe
 ## Known limitations
 
 - No account system, server database, cross-device sync, or server-side profile persistence.
-- No live job-board or applicant-tracking-system integrations, job-posting ingestion, recruiter discovery workflow, or role-specific opportunity matching. The current finder searches a bounded set of YC-listed startups, not open jobs.
+- Job discovery currently covers only the Remotive public remote-jobs API and Arbeitnow's Europe-focused public job-board API; it is not comprehensive or globally representative. Listings can be stale or missing dates, and the original source must be checked before applying.
+- Arbeitnow's API is described as free/keyless, but its publisher requests contact for commercial use. Confirm current API terms and permission before commercialization; Remotive requires source attribution, direct listing links, delayed results, and restricted request frequency. See [PRODUCT-RESEARCH.md](docs/PRODUCT-RESEARCH.md).
+- No recruiter/hiring-manager discovery, job-specific email generation, follow-up reminders, OAuth mailbox integration, or automated applications.
+- Job match scores use recognized term overlap and explicit available profile evidence; synonyms and meaning beyond the built-in aliases may be missed. Scores are not semantic, predictive, or calibrated hiring probabilities.
+- Saved job records are browser-local, do not synchronize across devices, and are not an application system.
 - The 32 inherited company records have not all had their founder and description fields re-audited in this pass.
 - Live discovery is limited to YC-indexed startups; it is not a general-purpose web search engine.
 - Company site parsing is best effort, can miss founder identity and contact facts, and may surface ambiguous text. Accessible pages are subject to robots.txt, timeouts, size limits, and same-host-only link crawling.
@@ -208,10 +230,10 @@ No license file is included. The repository is public, but publication alone doe
 - Match scoring is keyword overlap, not semantic or hiring-probability scoring.
 - **Ollama inference is NOT VERIFIED.** The deterministic template fallback returned a synthetic response; generated text needs human review.
 - **SMTP email delivery is NOT VERIFIED.** With a synthetic allowlisted inbox and no credentials, unauthorized, mismatched and invalid recipients were rejected; the matching inbox was refused because SMTP credentials were absent. No email was sent. The allowlist does not provide authentication or rate limiting.
-- Latest checks: 10 tests passed, 0 failed; ESLint, route type generation, TypeScript, and the Webpack production build passed in an isolated copy verified against this checkout. Direct checks in the iCloud-backed checkout stalled on file reads; the default Turbopack build hit a runner process/port permission error. See the QA report for details.
+- Latest checks: 21 tests passed, 0 failed; ESLint, route type generation, TypeScript, and the Webpack production build passed in an isolated copy with the changed job-discovery source. The direct lint command in the iCloud-backed checkout stalled without diagnostics; see the QA report for details.
 - Browser checks covered text-PDF extraction for name/education, empty/broken PDF errors, profile persistence, quoted/multiline CSV import, duplicate/invalid/missing-column handling, export/reimport, save/remove, draft edit/copy/save, outreach status persistence, and discovery overflow at 390/768/1024/1440 px. Large PDFs, all extracted sections, all-screen visual review, and every responsive modal/table state remain unverified.
 - Source links and company details may change; the audit records which sources were newly reviewed and which are inherited.
 
 ## Future improvements
 
-Add job and startup sources with role-level evidence; improve resume parsing and matching with a reviewed evaluation set; add per-source freshness checks; and support authenticated, privacy-reviewed persistence. Only after those foundations should FOUNDR consider consent-aware contact verification, user-authorized Gmail/Outlook integration, reply detection, and opt-in follow-up scheduling. The roadmap and architecture boundaries are in [Product methodology](docs/PRODUCT-METHODOLOGY.md) and [Product research](docs/PRODUCT-RESEARCH.md).
+Broaden job sources only after reviewing their API terms and geographic coverage; improve matching against a reviewed evaluation set; add per-source freshness and closure checks; and support authenticated, privacy-reviewed persistence. Future recruiter identification and job-specific drafts need source-backed contacts and evidence citations. Only after those foundations should FOUNDR consider consent-aware contact verification, user-authorized Gmail/Outlook integration, reply detection, and opt-in follow-up scheduling. The roadmap and architecture boundaries are in [Product methodology](docs/PRODUCT-METHODOLOGY.md) and [Product research](docs/PRODUCT-RESEARCH.md).
