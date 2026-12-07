@@ -56,21 +56,84 @@ export type JobOpportunity = {
   tags: string[];
   salary: string | null;
 };
-export type SavedJobStatus = "Shortlisted" | "Applied" | "Contacted" | "Interviewing" | "Rejected" | "Archived";
-export type SavedJob = { opportunity: JobOpportunity; status: SavedJobStatus; savedAt: string; notes: string; lastInteractionAt: string };
+export type SavedJobStatus = "Shortlisted" | "Drafted" | "Applied" | "Contacted" | "Replied" | "Interviewing" | "Offer" | "Rejected" | "Archived";
+export type ResumeEvidence = {
+  id: string;
+  field: "education" | "experience" | "projects" | "skills" | "interests";
+  kind: "section" | "skill" | "achievement";
+  section: string;
+  value: string;
+  excerpt: string;
+  status: "pending" | "accepted" | "dismissed";
+};
+export type ApplicationInteraction = {
+  id: string;
+  type: "saved" | "status_changed" | "note_updated" | "date_updated" | "draft_created" | "contact_added";
+  at: string;
+  detail: string;
+  status?: SavedJobStatus;
+};
+export type RecruiterContact = {
+  id: string;
+  name: string;
+  title: string;
+  profileUrl: string;
+  sourceUrl: string;
+  addedAt: string;
+  verificationStatus: "user-supplied";
+};
+export type JobDraftType = "recruiter-introduction" | "hiring-manager-message" | "linkedin-message" | "application-email" | "cover-letter" | "follow-up";
+export type JobDraftSource = { label: string; url: string; kind: "candidate-profile" | "job-listing" | "user-provided-recipient" };
+export type JobApplicationDraft = {
+  id: string;
+  opportunityId: string;
+  type: JobDraftType;
+  recipientName: string;
+  recipientRole: string;
+  subject: string;
+  body: string;
+  source: "template" | "ollama";
+  contextUsed?: JobDraftSource[];
+  updatedAt: string;
+};
+export type SavedJob = {
+  opportunity: JobOpportunity;
+  status: SavedJobStatus;
+  savedAt: string;
+  notes: string;
+  lastInteractionAt: string;
+  appliedAt?: string | null;
+  followUpAt?: string | null;
+  interactions?: ApplicationInteraction[];
+  contacts?: RecruiterContact[];
+};
 export type OpportunityMatch = {
   score: number | null;
   coverage: number;
   dimensions: Record<"skills" | "experience" | "projects" | "education", { score: number | null; matched: string[]; terms: string[] }>;
   jobSkills: string[];
+  requirements: Array<{ skill: string; priority: "required" | "preferred" | "mentioned"; evidence: string; status: "evidenced" | "not_evidenced" | "not_assessed" }>;
   matchedSkills: string[];
   missingSkills: string[];
+  missingEvidenceSkills: string[];
+  transferableSkills: Array<{ requestedSkill: string; relatedSkill: string; note: string }>;
+  evidenceMatches: Array<{ skill: string; field: ResumeEvidence["field"]; section: string; excerpt: string }>;
+  relevantProjects: string[];
   strengths: string[];
   concerns: string[];
   freshness: { state: "recent" | "aging" | "stale" | "unknown"; ageDays: number | null };
   recommendedAction: string;
 };
-export type AppState = { profile: Profile; saved: string[]; drafts: Draft[]; activity: string[]; savedJobs: SavedJob[]; dismissedJobIds: string[] };
+export type AppState = {
+  profile: Profile;
+  saved: string[];
+  drafts: Draft[];
+  activity: string[];
+  savedJobs: SavedJob[];
+  dismissedJobIds: string[];
+  resumeEvidence: ResumeEvidence[];
+  jobDrafts: JobApplicationDraft[];
+};
 
 export const emptyProfile: Profile = {
   name: "", email: "", education: "", experience: "", skills: "", industries: "", locations: "", interests: "", projects: "",

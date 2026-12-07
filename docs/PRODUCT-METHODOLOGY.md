@@ -6,7 +6,7 @@
 
 Candidates looking for early-career opportunities often need to piece together company information, job signals, people to contact, and personal context across disconnected sources. They must then judge fit and write a credible introduction without overstating their experience. FOUNDR addresses part of this problem today: it helps a candidate explore a small set of technology startups, understand keyword-based company/person overlap, prepare an editable founder introduction, and manually track what they have done.
 
-FOUNDR now finds a bounded set of real job-board listings, but it does not verify that a role remains open or that a candidate is eligible. A startup hiring signal is not proof of a suitable vacancy. The product opportunity is to improve source-backed role discovery and candidate-controlled, role-specific outreach—not to turn the prototype into an autonomous bulk sender.
+FOUNDR now finds a bounded set of real job-board listings and compares them with candidate-entered and reviewed resume evidence. It does not verify that a role remains open or that a candidate is eligible. A startup hiring signal is not proof of a suitable vacancy. The product opportunity is to deepen source-backed fit and candidate-controlled, role-specific outreach—not to turn the prototype into an autonomous bulk sender.
 
 ## 2. Target users
 
@@ -18,13 +18,14 @@ FOUNDR now finds a bounded set of real job-board listings, but it does not verif
 
 ## 3. Existing FOUNDR workflow (implemented)
 
-1. A candidate enters a profile manually or uploads a text-based PDF. PDF.js extracts text locally in the browser from up to eight pages; the candidate can inspect and edit the result.
+1. A candidate enters a profile manually or uploads a text-based PDF. PDF.js extracts text locally in the browser from up to eight pages. Section, skill, and achievement claims retain excerpts and begin pending; the candidate can edit, accept, or dismiss them. Only accepted evidence is used for evidence-based skill matching.
 2. The candidate browses 40 bundled startup records, imports a CSV, or requests live discovery. The discovery route searches the public YC OSS company index, requires an India location signal, ranks against profile terms, and returns at most five results per run.
 3. The server checks permitted public YC/company pages for founder evidence and public email strings. Source links, timestamps, confidence, and crawl state are retained. MX lookup is only a domain mail-routing check. Inferred email patterns remain explicitly unverified.
 4. The candidate requests live job listings through the server route from Remotive and Arbeitnow, then filters AI, ML, software, backend and related engineering roles by location, work mode, employment type and posting freshness. The candidate profile stays in the browser; it is not sent to either job provider.
-5. The browser computes explainable startup and job match scores. For jobs it reports recognized skill matches/gaps, experience/project term overlap, explicit education requirements, score coverage, freshness and a suggested next step. These are deterministic heuristics, not semantic or hiring-likelihood scores.
-6. The candidate creates or regenerates an editable founder email draft. A deterministic template is available; an optional configured Ollama-compatible endpoint can generate text. Candidate email and discovered contacts are excluded from generation input. No job-specific email generator exists.
-7. The candidate saves or dismisses job opportunities and manually tracks status and notes. Profile, startup records, jobs, drafts and activity persist in browser `localStorage`. An optional SMTP route can send only to one server-configured self-test inbox. FOUNDR does not send founder/job outreach, manage sequences, or detect replies.
+5. The browser computes explainable startup and job match scores. Job matching considers recognized skill aliases in profile fields and accepted resume evidence, relevant experience/project overlap, and only explicit recognized education requirements. It shows direct matches, missing evidence, transferable-skill suggestions (not counted as direct matches), evidence coverage, freshness and a next step. The deterministic score is not semantic or predictive.
+6. For saved opportunities, the candidate can inspect listing-derived responsibilities and qualifications and clearly labeled preparation suggestions. Company facts are not synthesized where none are supplied.
+7. The candidate creates and edits job-specific recruiter, hiring-manager, LinkedIn, application-email, cover-letter, and follow-up drafts. Draft context is based on the profile and listing; user-provided recipient details and actual prior-interaction context are optional/context-specific. Sources used are displayed. A deterministic template is available; an optional configured Ollama-compatible endpoint can generate text, which still needs review. No job message is sent.
+8. The candidate saves or dismisses opportunities and manually tracks status, applied/follow-up dates, notes, contacts they sourced, and interaction history. Dashboard counts reflect recorded browser-local state only. Profile, evidence, startup records, jobs, drafts and activity persist in browser `localStorage`. An optional SMTP route can send only to one server-configured self-test inbox. FOUNDR does not send job/founder outreach, manage scheduled sequences, discover recruiters automatically, or detect replies.
 
 Company fit is an explainable token-overlap heuristic weighted across skills (35%), industry interests (25%), experience/projects (20%), location (10%), and career interests (10%). Founder matching compares exact meaningful profile terms with an available public biography. Neither score is semantic matching or a hiring-likelihood prediction.
 
@@ -55,14 +56,14 @@ The feature-by-feature evidence and official links are maintained in [PRODUCT-RE
 
 | Capability | FOUNDR today | Mapped public workflow | Sales engagement suites | FOUNDR direction |
 | --- | --- | --- | --- | --- |
-| Candidate profile | Manual/editable local fields; local PDF text extraction | Resume and profile answers | Usually lead/persona or sales-team profile | Reviewed, evidence-linked candidate profile with consent and deletion |
+| Candidate profile | Manual/editable local fields; local PDF text extraction with pending, excerpt-linked review | Resume and profile answers | Usually lead/persona or sales-team profile | Evaluated extraction, user-controlled evidence retention, and deletion |
 | Discovery | Remotive/Arbeitnow public job APIs; YC-indexed startups with India signal, up to five per run | Bankers/analysts ranked by background | B2B contacts, accounts, or user-supplied leads | Broader permitted job sources plus relevant companies and people |
-| Match reasons | Weighted startup text overlap, exact founder bio terms, and explainable job skills/experience/projects/education overlap | Shared school, activities, experience, and other connections | Campaign targeting and personalization data | Evaluated, explainable role fit and contact relevance with source evidence |
+| Match reasons | Weighted startup text overlap, exact founder bio terms, and explainable job skills/experience/projects/education overlap using reviewed evidence | Shared school, activities, experience, and other connections | Campaign targeting and personalization data | Evaluated, explainable role fit and contact relevance with source evidence |
 | Contacts | Public-page extraction; MX only; no mailbox verification | Professional profile data; user confirms address per FAQ | Enrichment/verification products vary by vendor | First-party/user-supplied or approved provider data with provenance |
-| Personalization | Editable template; optional Ollama; human review | Contextual first email; review before send | AI-assisted personalization at campaign scale | Grounded, source-linked drafts that require user approval |
-| Follow-up | Manual status only | Follow-up drafts and networking stages | Automated sequences and conditional workflows | User-approved reminders/drafts first; automation only with safeguards |
-| Email and replies | Self-test only; no inbox or reply integration | User mailbox send, optional reply visibility | Multiple mailboxes, warm-up, unified inbox, analytics | OAuth-authorized send/reply loop after privacy and safety work |
-| Persistence/analytics | Browser localStorage; manual statuses/activity | Account-backed pipeline and meeting workflow per FAQ | Campaign, inbox, and deliverability metrics | Authenticated records and outcome events; no vanity-only metrics |
+| Personalization | Editable founder and job drafts; evidence-linked profile/listing context; optional Ollama | Contextual first email; review before send | AI-assisted personalization at campaign scale | Grounded, source-linked drafts that require user approval |
+| Follow-up | User-entered follow-up date and context-based draft; no scheduler | Follow-up drafts and networking stages | Automated sequences and conditional workflows | User-approved reminders/drafts first; automation only with safeguards |
+| Email and replies | SMTP self-test only; no user mailbox or reply integration | User mailbox send, optional reply visibility | Multiple mailboxes, warm-up, unified inbox, analytics | OAuth-authorized send/reply loop after privacy and safety work |
+| Persistence/analytics | Browser localStorage; manual application/contact history and recorded-state dashboard counts | Account-backed pipeline and meeting workflow per FAQ | Campaign, inbox, and deliverability metrics | Authenticated records and outcome events; no vanity-only metrics |
 
 ## 7. Technical architecture
 
@@ -73,9 +74,13 @@ The feature-by-feature evidence and official links are maintained in [PRODUCT-RE
 - `src/app/api/generate-email/route.ts`: validated context, optional Ollama call, deterministic template fallback.
 - `src/app/api/send-test-email/route.ts`: optional Nodemailer route restricted to a server allowlisted self-test inbox.
 - `src/lib/discovery-core.mjs` and `generation-core.mjs`: pure ranking, parsing, matching, and validation logic.
-- No login, database, durable worker queue, job-specific contact discovery, Gmail/Outlook OAuth, mailbox verifier, inbox sync, campaign scheduler, or reply ingestion.
 - `src/app/api/jobs/discover/route.ts`: server-side public job-source requests, response normalization, source availability reporting, and six-hour Next.js cache revalidation.
-- `src/lib/jobs-core.mjs`: provider normalization, source-URL allowlisting, role-family filtering, deduplication, freshness labels, persisted-record validation, and explainable profile matching.
+- `src/app/api/generate-job-draft/route.ts`: validates profile/listing/recipient context, calls optional Ollama, validates model output, and returns a deterministic editable template if the model is unavailable or unusable.
+- `src/lib/jobs-core.mjs`: provider normalization, source-URL allowlisting, role-family filtering, deduplication, freshness labels, persisted-record validation, listing-derived opportunity analysis, evidence-aware explainable profile matching, and stable ranking.
+- `src/lib/resume-core.mjs`: bounded local text extraction into editable, excerpt-linked pending evidence.
+- `src/lib/job-draft-core.mjs`: job-draft request validation and deterministic context-grounded templates.
+- `src/lib/types.ts` and `src/app/page.tsx`: browser-local saved opportunities, manual application history, context source display, and dashboard summaries.
+- No login, database, durable worker queue, automatic recruiter discovery, Gmail/Outlook OAuth, mailbox verifier, inbox sync, campaign scheduler, or reply ingestion.
 
 ### Proposed architecture
 
@@ -93,34 +98,35 @@ Do not add a vector database, event-stream platform, Kubernetes, or separate mic
 
 ## 8. Data flow
 
-1. Candidate reviews a resume-derived profile. Profile details remain browser-local and are used to match retrieved role data.
+1. PDF text is extracted locally and normalized into pending evidence records with section labels and excerpts. Candidate review edits, accepts, or dismisses claims. Accepted values may be incorporated into their corresponding profile fields and only accepted evidence informs evidence-based skill matching.
 2. The browser asks `GET /api/jobs/discover` for listings. The server fetches Remotive's remote-job API and Arbeitnow's job-board API with six-hour cache revalidation, bounded responses, timeouts and redirect rejection. Neither provider receives candidate profile data.
 3. `jobs-core.mjs` accepts only supported provider records with source-host URLs and target engineering role titles, normalizes dates and work modes without inferring onsite from a false remote flag, cleans descriptions, and deduplicates by company/title/location while keeping source citations.
-4. The browser filters/ranks current returned records against profile fields. Saved and dismissed IDs, saved job data, manual status, notes, and timestamps remain in localStorage. The source link is retained so users can verify a role and apply at the original listing.
-5. A future source connector should fetch job/company records under source terms, rate limits and robots rules. Normalize and deduplicate them; store source URL, observed time, expiry/freshness, and source-specific role status.
+4. The browser filters/ranks current returned records against the profile and accepted evidence. Deterministic ranking uses available profile data, then stable tie-breakers. Listing analysis surfaces only text-derived responsibilities and qualifications; preparation items are suggestions, while missing company information remains explicitly unavailable.
+5. Saved/dismissed state, status, applied/follow-up dates, notes, user-supplied contact details, interaction history, and editable job drafts remain in localStorage. Dashboard counts are calculated from these explicit records, not inferred email/application events. The source link is retained so users can verify a role and apply at the original listing.
+6. A future source connector should fetch job/company records under source terms, rate limits and robots rules. Normalize and deduplicate them; store source URL, observed time, expiry/freshness, and source-specific role status.
 6. Future records can map each role to a company and, only when evidence supports it, a recruiter or relevant employee. Store evidence separately from inferred relations.
 7. A future persistent product can match candidate-to-role and candidate-to-person; persist reason codes, source evidence IDs, and model/ranker version so displayed explanations can be reproduced.
-8. A future drafting layer can construct minimal context from candidate-approved facts, role requirements, and cited recipient context. Generate a draft and keep it in review state.
+8. The current drafting layer builds from candidate profile fields and the selected job; recipient information and prior-interaction context are user-supplied. Drafts are editable and unsent. Future versions may add source-backed recipient context.
 9. For future sending, obtain mailbox authorization, show the exact recipient/subject/body, require explicit approval, then write an idempotent send event.
 10. Process provider delivery/bounce/reply events; pause pending follow-ups on replies, opt-out, bounce, role closure, or manual stop. Keep uncertain classifications reviewable.
 11. Report meaningful outcomes such as conversation, meeting, referral, application, and source correction. Do not equate email opens with interest.
 
 ## 9. AI and automation strategy
 
-Use deterministic extraction, validation, deduplication, and ranking wherever possible. The implemented job matcher recognizes a bounded skill and education vocabulary, normalizes aliases, and uses term overlap in profile experience/projects; it does not call an LLM or embedding service. Its score is an evidence overlap, not an estimate of hiring probability. LLMs could later summarize a candidate-approved profile, normalize a role, propose match reasons, or draft text—but must not invent a vacancy, contact identity, shared background, or hiring interest. Persist the evidence and model/prompt versions used; validate structured output and display its source context.
+Use deterministic extraction, validation, deduplication, and ranking wherever possible. Resume evidence starts pending and does not participate until accepted. The job matcher recognizes a bounded skill and education vocabulary, normalizes aliases, uses evidence in skills/experience/projects, compares experience/projects to listing language, and only scores education when the listing contains an explicit supported requirement. It does not call an LLM or embedding service; its score indicates available evidence overlap, not hiring probability. Optional Ollama generation applies only to drafts; model output is bounded and shape-checked, with a deterministic fallback. It must not invent qualifications, recipient identity, shared background, company facts, or hiring interest.
 
 Automation should follow confidence and user impact: automatically refresh public sources and prepare drafts; ask a person to confirm uncertain identity/contact and approve every message. Future sequences should begin as reminders/drafts. Any later automated sending should be opt-in, low-volume, bounded by provider limits, pause on reply/bounce/opt-out, and have a global kill switch. No bulk sending is part of the current application.
 
 ## 10. Email personalization strategy
 
-Every sentence should be grounded in one or more of:
+Job-specific generated drafts use one or more of:
 
 - candidate facts the candidate reviewed and approved;
 - job requirements or company facts with a current source;
 - recipient role or biography evidence with a direct source;
 - a clearly stated, non-inferred shared context.
 
-The draft should state why this specific role/team is relevant, offer one concise proof point, and make a low-pressure ask. Include citations or visible provenance in the review UI, avoid generic flattery and fabricated familiarity, and allow editing before any external action. If evidence is weak, say so and produce a neutral draft rather than inventing a hook. Preserve the current safeguard that candidate email and discovered contact fields are not sent to the LLM.
+The draft should state why this specific role/team is relevant, offer one concise proof point, and make a low-pressure ask. The UI displays the job listing and user-entered recipient provenance where available. Candidate email and discovered contact fields are not sent to Ollama. A weak profile uses neutral phrasing rather than an invented hook. Drafts remain editable; no job draft can be sent from this workflow.
 
 ## 11. Scalability considerations
 
@@ -157,14 +163,15 @@ The draft should state why this specific role/team is relevant, offer one concis
 - Job discovery currently uses only Remotive's public remote-jobs API and Arbeitnow's public board API. Remotive listings can be delayed by 24 hours; Arbeitnow is Europe-focused. Coverage is not exhaustive, availability can change, and results must be verified at the original source.
 - Arbeitnow describes its API as free/keyless but asks commercial users to contact the publisher. Remotive requires attribution, direct links, delayed listings, request limits, and disallows using listings to collect signups. Review current source terms before operating or commercializing the integration.
 - Job title-family filtering can omit relevant titles and cannot validate eligibility, application status, or whether the role is still open. Posting age is a warning, not a closure signal.
-- Job match score uses a fixed recognized skill list and keyword overlap, not semantic relevance, calibrated scores, or an evaluated recommendation model.
+- Resume extraction is heading/keyword based, local, and not OCR. Evidence can be missed or miscategorized; candidate review is required. Accepting a claim is a user decision, not independent verification.
+- Job match score uses a fixed recognized skill list and keyword overlap, not semantic relevance, calibrated scores, or an evaluated recommendation model. Unknown profile evidence is not evidence that a skill is absent.
 - Existing seed data is small; 32 inherited records are explicitly marked `Needs review`.
 - Founder extraction is heuristic and partial. MX confirms domain routing only; individual email existence/deliverability is not verified.
 - Profile parsing is local, heading-based, and not OCR. The candidate must review extracted fields.
 - Company/person matching uses exact keyword overlap, not semantic relevance or probability of being hired.
 - Ollama generation is optional and environment-dependent; deterministic fallback does not verify model output quality.
 - Workspace state is browser-local and can be lost; there is no account, database, sync, or cross-device backup.
-- Outreach statuses are manual. The SMTP route is a self-test only; there are no authenticated user mailboxes, founder sends, follow-up schedules, reply detection, or delivery analytics.
+- Outreach/application statuses are manual. Job drafts are saved but never sent. User-entered follow-up dates do not trigger notifications. The SMTP route is a self-test only; there are no authenticated user mailboxes, founder/job sends, scheduled sequences, reply detection, or delivery analytics. Recruiter discovery is not implemented.
 - Competitor descriptions reflect public vendor marketing/help pages consulted on 7 December 2026 and can change. They do not prove comparative outcomes or compliance.
 
 ## 15. Future product roadmap
@@ -183,7 +190,7 @@ Add authentication, PostgreSQL persistence, user-scoped profile/draft/saved-role
 
 ### Stage 4 — Trustworthy contact and drafting
 
-Add recruiter/contact identification only from permitted sources, optional reviewed verification provider, provenance/confidence labels, consent controls, evidence-linked personalization, and human-reviewed draft states.
+Improve the implemented evidence-review and job-draft workflow with evaluated matching and additional user-tested draft choices. Add recruiter/contact identification only from permitted sources, optional reviewed verification provider, provenance/confidence labels, and consent controls. Until a permitted source is integrated, users may only record contacts they sourced themselves.
 
 ### Stage 5 — User-authorized outreach
 

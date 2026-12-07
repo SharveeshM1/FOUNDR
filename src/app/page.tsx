@@ -3,41 +3,36 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowRight, Bookmark, Building2, ChartNoAxesColumnIncreasing, Check, Clock3, Download, ExternalLink, ListFilter, Mail, MapPin, Menu, MoreHorizontal, Plus, Search, Sparkles, Upload, UserRound, X, Zap, LayoutGrid, type LucideIcon } from "lucide-react";
 import { startups as seed } from "@/lib/startups";
-import { emptyProfile, type AppState, type Draft, type JobOpportunity, type OpportunityMatch, type OutreachStatus, type Profile, type SavedJob, type SavedJobStatus, type Startup, type FounderEvidence } from "@/lib/types";
+import { emptyProfile, type AppState, type ApplicationInteraction, type Draft, type JobApplicationDraft, type JobDraftType, type JobOpportunity, type OpportunityMatch, type OutreachStatus, type Profile, type RecruiterContact, type SavedJob, type SavedJobStatus, type Startup, type FounderEvidence } from "@/lib/types";
 import { scoreFounder } from "@/lib/discovery-core.mjs";
-import { getJobFreshness, isSavedJob, matchOpportunity } from "@/lib/jobs-core.mjs";
+import { analyzeOpportunity, getJobFreshness, matchOpportunity, normalizeSavedJob, rankOpportunities } from "@/lib/jobs-core.mjs";
+import { extractResumeContent, isResumeEvidence } from "@/lib/resume-core.mjs";
 import { cleanExcerpt } from "@/lib/text-utils.mjs";
 
 type View = "Overview" | "Discover" | "Job matches" | "Saved jobs" | "Saved founders" | "Outreach" | "My profile";
 const STORE = "foundr.v1";
 const COMPANY_STORE = "foundr.companies.v1";
-const initial: AppState = { profile: emptyProfile, saved: [], drafts: [], activity: [], savedJobs: [], dismissedJobIds: [] };
-const jobStatuses: SavedJobStatus[] = ["Shortlisted", "Applied", "Contacted", "Interviewing", "Rejected", "Archived"];
+const initial: AppState = { profile: emptyProfile, saved: [], drafts: [], activity: [], savedJobs: [], dismissedJobIds: [], resumeEvidence: [], jobDrafts: [] };
+const jobStatuses: SavedJobStatus[] = ["Shortlisted", "Drafted", "Applied", "Contacted", "Replied", "Interviewing", "Offer", "Rejected", "Archived"];
+const jobDraftTypes: JobDraftType[] = ["recruiter-introduction", "hiring-manager-message", "linkedin-message", "application-email", "cover-letter", "follow-up"];
 const tokens = (value: string) => value.toLowerCase().split(/[^a-z0-9+#.]+/).filter((x) => x.length > 1);
-const resumeHeadings = [
-  { field: "education", label: "education|academic background|academics|qualifications" },
-  { field: "experience", label: "professional experience|work experience|employment history|experience|employment|internships?" },
-  { field: "projects", label: "selected projects|academic projects|personal projects|projects" },
-  { field: "skills", label: "technical skills|skills|competencies|technologies" },
-  { field: "interests", label: "career interests|areas of interest|interests" },
-] as const;
 
-function resumeSections(text: string) {
-  const normalized = text.replace(/[\t\f\v ]+/g, " ").replace(/\n+/g, "\n").trim();
-  const matches = resumeHeadings.flatMap(({ field, label }) => {
-    const match = new RegExp(`(?:^|\\n)\\s*(?:${label})\\s*[:\\-–—]?\\s*`, "im").exec(normalized);
-    return match ? [{ field, start: match.index, end: match.index + match[0].length }] : [];
-  }).sort((a, b) => a.start - b.start);
-  const sections = Object.fromEntries(matches.map((match, index) => {
-    const end = matches[index + 1]?.start ?? Math.min(normalized.length, match.end + 500);
-    return [match.field, normalized.slice(match.end, end).trim().slice(0, 500)];
-  })) as Partial<Pick<Profile, "education" | "experience" | "projects" | "skills" | "interests">>;
-  const firstLine = normalized.split("\n")[0]?.trim() ?? "";
-  const excludedName = /^(resume|curriculum vitae|cv)$/i.test(firstLine);
-  const possibleName = /^[\p{L}][\p{L}'’.\- ]{1,79}$/u.test(firstLine) && firstLine.split(/\s+/).length <= 5;
-  const name = possibleName && !excludedName ? firstLine : undefined;
-  const email = normalized.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0];
-  return { ...sections, ...(name ? { name } : {}), ...(email ? { email } : {}) } as Partial<Pick<Profile, "name" | "email" | "education" | "experience" | "projects" | "skills" | "interests">>;
+function isJobApplicationDraft(value: unknown): value is JobApplicationDraft {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const draft = value as JobApplicationDraft;
+  return typeof draft.id === "string" && draft.id.length > 0 && draft.id.length <= 240 &&
+    typeof draft.opportunityId === "string" && draft.opportunityId.length <= 240 &&
+    jobDraftTypes.includes(draft.type) &&
+    typeof draft.recipientName === "string" && draft.recipientName.length <= 120 &&
+    typeof draft.recipientRole === "string" && draft.recipientRole.length <= 160 &&
+    typeof draft.subject === "string" && draft.subject.length <= 180 &&
+    typeof draft.body === "string" && draft.body.length <= 2400 &&
+    ["template", "ollama"].includes(draft.source) &&
+    typeof draft.updatedAt === "string" && !Number.isNaN(Date.parse(draft.updatedAt)) &&
+    (draft.contextUsed === undefined || (Array.isArray(draft.contextUsed) && draft.contextUsed.length <= 10 &&
+      draft.contextUsed.every((source) => source && typeof source.label === "string" &&
+        ["candidate-profile", "job-listing", "user-provided-recipient"].includes(source.kind) &&
+        (source.url === undefined || (typeof source.url === "string" && safeHttpUrl(source.url).startsWith("https://"))))));
 }
 
 function scoreStartup(profile: Profile, startup: Startup) {
@@ -89,6 +84,18 @@ function parseCsv(text: string) {
 
 function safeHttpUrl(value: string) {
   try { const parsed = new URL(value); return ["http:", "https:"].includes(parsed.protocol) ? parsed.toString() : ""; } catch { return ""; }
+}
+
+function safePublicHttpsUrl(value: string) {
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port ||
+        parsed.hostname === "localhost" || parsed.hostname.endsWith(".local") ||
+        parsed.hostname.includes(":") || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(parsed.hostname)) return "";
+    return parsed.toString();
+  } catch {
+    return "";
+  }
 }
 
 function Icon({ name, size = 18 }: { name: string; size?: number }) {
@@ -159,21 +166,34 @@ export default function Home() {
   const [jobType, setJobType] = useState("All types");
   const [jobFreshnessFilter, setJobFreshnessFilter] = useState("All dates");
   const [showArchivedJobs, setShowArchivedJobs] = useState(false);
+  const [jobDraftTarget, setJobDraftTarget] = useState<JobOpportunity | null>(null);
+  const [resumeProcessing, setResumeProcessing] = useState(false);
+  const [clock, setClock] = useState<{ now: string; today: string; greeting: string } | null>(null);
 
   useEffect(() => {
+    const clockUpdate = window.setTimeout(() => {
+      const now = new Date();
+      setClock({
+        now: now.toISOString(),
+        today: now.toISOString().slice(0, 10),
+        greeting: now.getHours() < 12 ? "morning" : now.getHours() < 17 ? "afternoon" : "evening",
+      });
+    }, 0);
     const hydration = window.setTimeout(() => {
       try {
         const saved = localStorage.getItem(STORE);
         if (saved) {
           const parsed = JSON.parse(saved) as Partial<AppState>;
           const storedJobs = Array.isArray(parsed.savedJobs) ? parsed.savedJobs : [];
-          const savedJobs = storedJobs.filter(isSavedJob);
+          const savedJobs = storedJobs.map(normalizeSavedJob).filter((entry): entry is SavedJob => entry !== null);
           if (savedJobs.length < storedJobs.length) setToast("Some saved opportunities were invalid and have been skipped.");
           setState({
             ...initial,
             ...parsed,
             profile: { ...emptyProfile, ...parsed.profile },
             savedJobs,
+            resumeEvidence: Array.isArray(parsed.resumeEvidence) ? parsed.resumeEvidence.filter(isResumeEvidence) : [],
+            jobDrafts: Array.isArray(parsed.jobDrafts) ? parsed.jobDrafts.filter(isJobApplicationDraft) : [],
             dismissedJobIds: Array.isArray(parsed.dismissedJobIds) ? parsed.dismissedJobIds.filter((id): id is string => typeof id === "string") : [],
           });
         }
@@ -186,7 +206,10 @@ export default function Home() {
       } catch { setToast("Could not load saved workspace data."); }
       finally { setCompaniesLoaded(true); }
     }, 0);
-    return () => window.clearTimeout(hydration);
+    return () => {
+      window.clearTimeout(clockUpdate);
+      window.clearTimeout(hydration);
+    };
   }, []);
   useEffect(() => { if (state !== initial) localStorage.setItem(STORE, JSON.stringify(state)); }, [state]);
   useEffect(() => { if (companiesLoaded) localStorage.setItem(COMPANY_STORE, JSON.stringify(companies.filter((startup) => !seed.some((s) => s.id === startup.id)))); }, [companies, companiesLoaded]);
@@ -207,30 +230,47 @@ export default function Home() {
   const locations = useMemo(() => ["All locations", ...Array.from(new Set(companies.map((s) => s.location))).sort()], [companies]);
   const ranked = useMemo(() => companies.map((startup) => ({ startup, match: scoreStartup(state.profile, startup) })).sort((a, b) => b.match.score - a.match.score), [companies, state.profile]);
   const filtered = useMemo(() => ranked.filter(({ startup }) => (view !== "Saved founders" || state.saved.includes(startup.id)) && (view !== "Outreach" || state.drafts.some((d) => d.startupId === startup.id)) && (startup.company_name + " " + startup.industry + " " + startup.description + " " + startup.location + " " + (startup.founder_name ?? "")).toLowerCase().includes(query.toLowerCase()) && (industry === "All industries" || startup.industry === industry) && (location === "All locations" || startup.location === location)), [ranked, view, state.saved, state.drafts, query, industry, location]);
-  const rankedJobs = useMemo(() => jobs
-    .map((opportunity) => ({ opportunity, match: matchOpportunity(state.profile, opportunity) }))
-    .sort((a, b) => (b.match.score ?? -1) - (a.match.score ?? -1) ||
-      (b.opportunity.createdAt ?? "").localeCompare(a.opportunity.createdAt ?? "")), [jobs, state.profile]);
+  const rankingTime = clock?.now ?? "2000-01-01T00:00:00.000Z";
+  const rankedJobs = useMemo(() => rankOpportunities(jobs, state.profile, state.resumeEvidence, rankingTime), [jobs, state.profile, state.resumeEvidence, rankingTime]);
   const filteredJobs = useMemo(() => rankedJobs.filter(({ opportunity }) => {
     const text = `${opportunity.title} ${opportunity.company} ${opportunity.location} ${opportunity.description} ${opportunity.tags.join(" ")}`.toLowerCase();
-    const freshness = getJobFreshness(opportunity.createdAt).state;
+    const freshness = getJobFreshness(opportunity.createdAt, rankingTime).state;
     return !state.dismissedJobIds.includes(opportunity.id) &&
       (!jobQuery || text.includes(jobQuery.toLowerCase())) &&
       (!jobLocation || opportunity.location.toLowerCase().includes(jobLocation.toLowerCase())) &&
       (jobWorkMode === "All work modes" || opportunity.workMode === jobWorkMode) &&
       (jobType === "All types" || opportunity.employmentType === jobType) &&
       (jobFreshnessFilter === "All dates" || freshness === jobFreshnessFilter);
-  }), [rankedJobs, state.dismissedJobIds, jobQuery, jobLocation, jobWorkMode, jobType, jobFreshnessFilter]);
+  }), [rankedJobs, state.dismissedJobIds, jobQuery, jobLocation, jobWorkMode, jobType, jobFreshnessFilter, rankingTime]);
   const visibleSavedJobs = useMemo(() => state.savedJobs.filter((entry) => showArchivedJobs || entry.status !== "Archived")
     .filter(({ opportunity }) => {
       const text = `${opportunity.title} ${opportunity.company} ${opportunity.location} ${opportunity.description}`.toLowerCase();
       return (!jobQuery || text.includes(jobQuery.toLowerCase())) &&
         (!jobLocation || opportunity.location.toLowerCase().includes(jobLocation.toLowerCase()));
     })
-    .map((entry) => ({ entry, match: matchOpportunity(state.profile, entry.opportunity) }))
-    .sort((a, b) => (b.match.score ?? -1) - (a.match.score ?? -1)), [state.savedJobs, state.profile, showArchivedJobs, jobQuery, jobLocation]);
+    .map((entry) => ({ entry, match: matchOpportunity(state.profile, entry.opportunity, rankingTime, state.resumeEvidence) }))
+    .sort((a, b) => (b.match.score ?? -1) - (a.match.score ?? -1)), [state.savedJobs, state.profile, state.resumeEvidence, showArchivedJobs, jobQuery, jobLocation, rankingTime]);
   const profileCompletion = Math.round(Object.values(state.profile).filter((v) => v.trim()).length / Object.keys(state.profile).length * 100);
   const updateProfile = (key: keyof Profile, value: string) => setState((s) => ({ ...s, profile: { ...s.profile, [key]: value } }));
+  const editResumeEvidence = (id: string, value: string) => {
+    if (value.length > 1800) { notify("Resume evidence must be 1,800 characters or less"); return; }
+    setState((s) => ({ ...s, resumeEvidence: s.resumeEvidence.map((item) => item.id === id ? { ...item, value } : item) }));
+  };
+  const reviewResumeEvidence = (id: string, status: "accepted" | "dismissed") => {
+    setState((s) => {
+      const evidence = s.resumeEvidence.find((item) => item.id === id);
+      if (!evidence || evidence.status !== "pending") return s;
+      const nextState = { ...s, resumeEvidence: s.resumeEvidence.map((item) => item.id === id ? { ...item, status } : item) };
+      if (status === "dismissed" || !evidence.value.trim()) return nextState;
+      const field = evidence.kind === "skill" ? "skills" : evidence.field;
+      const current = s.profile[field].trim();
+      const normalizedValue = evidence.value.trim();
+      const alreadyPresent = current.toLocaleLowerCase().includes(normalizedValue.toLocaleLowerCase());
+      const merged = alreadyPresent ? current : current ? `${current}\n${normalizedValue}` : normalizedValue;
+      return { ...nextState, profile: { ...s.profile, [field]: merged } };
+    });
+    notify(status === "accepted" ? "Resume evidence accepted and added to your profile" : "Resume evidence dismissed");
+  };
   const activity = (line: string) => setState((s) => ({ ...s, activity: [line, ...s.activity].slice(0, 12) }));
   const notify = (line: string) => { setToast(line); };
   const toggleSave = (startup: Startup) => {
@@ -247,23 +287,88 @@ export default function Home() {
       return;
     }
     const now = new Date().toISOString();
-    const entry: SavedJob = { opportunity, status: "Shortlisted", savedAt: now, lastInteractionAt: now, notes: "" };
+    const entry: SavedJob = {
+      opportunity,
+      status: "Shortlisted",
+      savedAt: now,
+      lastInteractionAt: now,
+      notes: "",
+      appliedAt: null,
+      followUpAt: null,
+      interactions: [{ id: crypto.randomUUID(), type: "saved", at: now, detail: "Opportunity saved" }],
+      contacts: [],
+    };
     setState((s) => ({ ...s, savedJobs: [entry, ...s.savedJobs] }));
     activity(`Saved ${opportunity.title} at ${opportunity.company}`);
     notify("Opportunity saved");
+  };
+  const openJobDraft = (opportunity: JobOpportunity) => {
+    if (!state.savedJobs.some((entry) => entry.opportunity.id === opportunity.id)) saveJob(opportunity);
+    setJobDraftTarget(opportunity);
   };
   const dismissJob = (opportunity: JobOpportunity) => {
     setState((s) => ({ ...s, dismissedJobIds: [...new Set([opportunity.id, ...s.dismissedJobIds])] }));
     activity(`Dismissed ${opportunity.title} at ${opportunity.company}`);
     notify("Opportunity dismissed");
   };
-  const updateSavedJob = (id: string, update: Partial<Pick<SavedJob, "status" | "notes">>) => {
+  const updateSavedJob = (id: string, update: Partial<Pick<SavedJob, "status" | "notes" | "appliedAt" | "followUpAt" | "contacts">>) => {
+    const now = new Date().toISOString();
+    setState((s) => ({
+      ...s,
+      savedJobs: s.savedJobs.map((entry) => {
+        if (entry.opportunity.id !== id) return entry;
+        const type: ApplicationInteraction["type"] | null = update.status && update.status !== entry.status
+          ? "status_changed"
+          : update.appliedAt !== undefined || update.followUpAt !== undefined
+            ? "date_updated"
+            : update.contacts !== undefined && update.contacts.length > (entry.contacts?.length ?? 0)
+              ? "contact_added"
+              : update.notes !== undefined && update.notes !== entry.notes
+                ? "note_updated"
+                : null;
+        if (!type) return entry;
+        const detail = type === "status_changed" ? `Status changed to ${update.status}` :
+          type === "date_updated" ? "Application dates updated" :
+            type === "contact_added" ? "A user-supplied contact was added" : "Application note updated";
+        const interaction = { id: crypto.randomUUID(), type, at: now, detail, ...(update.status ? { status: update.status } : {}) };
+        return {
+          ...entry,
+          ...update,
+          appliedAt: update.status === "Applied" && !entry.appliedAt
+            ? now
+            : update.appliedAt !== undefined ? update.appliedAt : entry.appliedAt ?? null,
+          lastInteractionAt: now,
+          interactions: [...(entry.interactions ?? []), interaction].slice(-200),
+        };
+      }),
+    }));
+  };
+  const recordDraftCreated = (id: string) => {
+    const now = new Date().toISOString();
     setState((s) => ({
       ...s,
       savedJobs: s.savedJobs.map((entry) => entry.opportunity.id === id
-        ? { ...entry, ...update, lastInteractionAt: new Date().toISOString() }
+        ? { ...entry, lastInteractionAt: now, interactions: [...(entry.interactions ?? []), { id: crypto.randomUUID(), type: "draft_created" as const, at: now, detail: "Job application draft saved" }].slice(-200) }
         : entry),
     }));
+  };
+  const saveJobDraft = (draft: JobApplicationDraft) => {
+    setState((s) => ({ ...s, jobDrafts: [draft, ...s.jobDrafts.filter((item) => item.id !== draft.id)] }));
+    if (state.savedJobs.some((entry) => entry.opportunity.id === draft.opportunityId)) {
+      const saved = state.savedJobs.find((entry) => entry.opportunity.id === draft.opportunityId);
+      if (saved && saved.status === "Shortlisted") updateSavedJob(draft.opportunityId, { status: "Drafted" });
+      recordDraftCreated(draft.opportunityId);
+    }
+    activity(`Saved a ${draft.type.replaceAll("-", " ")} draft for ${draft.opportunityId}`);
+    notify("Draft saved in your workspace; nothing was sent");
+    setJobDraftTarget(null);
+  };
+  const addRecruiterContact = (opportunityId: string, contact: RecruiterContact) => {
+    const saved = state.savedJobs.find((entry) => entry.opportunity.id === opportunityId);
+    if (!saved) { notify("Save this opportunity before adding a contact"); return; }
+    if ((saved.contacts ?? []).some((item) => item.profileUrl === contact.profileUrl)) { notify("That profile is already saved"); return; }
+    updateSavedJob(opportunityId, { contacts: [...(saved.contacts ?? []), contact] });
+    notify("User-supplied public contact saved");
   };
   const upsertDraft = (draft: Draft) => setState((s) => ({ ...s, drafts: [draft, ...s.drafts.filter((d) => d.id !== draft.id)] }));
   const createDraft = (startup: Startup, founder?: FounderEvidence) => {
@@ -340,8 +445,13 @@ export default function Home() {
   };
   const onResume = async (file?: File) => {
     if (!file) return;
-    if (file.type !== "application/pdf") { notify("Please upload a PDF file"); return; }
+    if (file.type && file.type !== "application/pdf") { notify("Please upload a PDF file"); return; }
+    if (file.size === 0 || file.size > 10 * 1024 * 1024) { notify("Resume PDFs must be smaller than 10 MB"); return; }
+    setResumeProcessing(true);
     try {
+      const signatureBytes = new Uint8Array(await file.slice(0, 1024).arrayBuffer());
+      const signature = new TextDecoder().decode(signatureBytes);
+      if (!signature.includes("%PDF-")) { notify("This file does not have a valid PDF signature"); return; }
       const pdfjs = await import("pdfjs-dist");
       pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
       const data = new Uint8Array(await file.arrayBuffer()); const pdf = await pdfjs.getDocument({ data }).promise;
@@ -356,21 +466,27 @@ export default function Home() {
         text += "\n";
       }
       if (!text.trim()) { notify("No selectable text was found in this PDF. Try a text-based PDF or enter details manually."); return; }
-      const skillTerms = ["JavaScript","TypeScript","Python","React","Node.js","SQL","Java","C++","AWS","Docker","Machine Learning","AI","Next.js","Figma","Product Management","Data Analysis","Go","Kubernetes","PostgreSQL"];
-      const foundSkills = skillTerms.filter((skill) => text.toLowerCase().includes(skill.toLowerCase()));
-      const sections = resumeSections(text);
-      const updates: Partial<Profile> = { ...sections };
-      if (!sections.skills && foundSkills.length) updates.skills = [...new Set([...state.profile.skills.split(/[,\n]/).map((x) => x.trim()).filter(Boolean), ...foundSkills])].join(", ");
-      for (const [field, value] of Object.entries(updates) as [keyof Profile, string][]) {
-        if (!value.trim()) continue;
-        if (field === "name" || field === "email") {
-          if (!state.profile[field].trim()) updateProfile(field, value.trim());
-        } else {
-          updateProfile(field, state.profile[field] ? `${state.profile[field]}\n${value}` : value);
-        }
+      const extracted = extractResumeContent(text, crypto.randomUUID());
+      if (!extracted.evidence.length && !extracted.profile.name && !extracted.profile.email) {
+        notify("No recognizable resume sections or contact details were found. Add your profile details manually.");
+        return;
       }
-      notify("Resume parsed. Review and edit the extracted details before saving.");
-    } catch { notify("Could not parse this PDF. Try a text-based PDF or enter details manually."); }
+      setState((current) => ({
+        ...current,
+        profile: {
+          ...current.profile,
+          ...(!current.profile.name.trim() && extracted.profile.name ? { name: extracted.profile.name } : {}),
+          ...(!current.profile.email.trim() && extracted.profile.email ? { email: extracted.profile.email } : {}),
+        },
+        resumeEvidence: [...extracted.evidence, ...current.resumeEvidence],
+      }));
+      notify(`${extracted.evidence.length} resume evidence item${extracted.evidence.length === 1 ? "" : "s"} ready for review`);
+    } catch (error) {
+      console.error("Resume parsing failed", error instanceof Error ? error.message : "unknown error");
+      notify("Could not parse this PDF. It may be encrypted, damaged, or image-only; try a text-based PDF or enter details manually.");
+    } finally {
+      setResumeProcessing(false);
+    }
   };
 
   const runDiscovery = async () => {
@@ -453,12 +569,18 @@ export default function Home() {
   const statusOptions: OutreachStatus[] = ["Draft","Ready","Test sent","Contacted","Replied","Archived"];
   const availableJobSources = Object.entries(jobsSources ?? {}).filter(([, source]) => source.available).map(([name]) => name);
   const profileHasJobEvidence = Boolean(state.profile.skills.trim() || state.profile.experience.trim() || state.profile.projects.trim() || state.profile.education.trim());
+  const applicationStatuses: SavedJobStatus[] = ["Applied", "Contacted", "Replied", "Interviewing", "Offer", "Rejected"];
+  const recordedApplications = state.savedJobs.filter((entry) => applicationStatuses.includes(entry.status)).length;
+  const followUpsDue = state.savedJobs.filter((entry) =>
+    clock?.today && entry.followUpAt && entry.followUpAt.slice(0, 10) <= clock.today &&
+      !["Archived", "Rejected", "Offer"].includes(entry.status),
+  ).length;
 
   return <div className="app-shell">
     <aside className={`sidebar ${menuOpen ? "sidebar-open" : ""}`}><a className="brand" href="#" onClick={(e) => { e.preventDefault(); setPage("landing"); }}><span className="brand-mark">f</span>foundr<span className="brand-period">.</span></a><div className="workspace-label">WORKSPACE</div><nav className="side-nav">{navItems.map((item) => <button key={item.name} className={`nav-item ${view === item.name ? "nav-active" : ""}`} onClick={() => { setView(item.name); setMenuOpen(false); setSelected(null); }}><Icon name={item.icon}/><span>{item.name}</span>{item.name === "Saved founders" && state.saved.length > 0 && <small>{state.saved.length}</small>}{item.name === "Saved jobs" && state.savedJobs.filter((entry) => entry.status !== "Archived").length > 0 && <small>{state.savedJobs.filter((entry) => entry.status !== "Archived").length}</small>}{item.name === "Outreach" && state.drafts.length > 0 && <small>{state.drafts.length}</small>}</button>)}</nav><div className="sidebar-bottom"><div className="profile-mini"><div className="mini-avatar">{state.profile.name ? state.profile.name.split(" ").map((x) => x[0]).slice(0,2).join("").toUpperCase() : "Y"}</div><div><b>{state.profile.name || "Your profile"}</b><small>{state.profile.email || "Complete your profile"}</small></div><button aria-label="Edit profile" onClick={() => setView("My profile")}><Icon name="dots"/></button></div><button className="sidebar-help" onClick={() => notify("Your profile, saved opportunities and drafts stay in this browser. Job listings come from the linked public sources.")}><span className="help-icon">?</span>How FOUNDR works</button></div></aside>
     <main className="main-area"><header className="topbar"><button className="mobile-menu icon-button" aria-label="Open menu" onClick={() => setMenuOpen(!menuOpen)}><Icon name="menu"/></button><div className="breadcrumb"><span>Workspace</span><b>/</b><strong>{view}</strong></div><div className="topbar-actions"><button className="top-search" onClick={() => setSearchOpen(true)}><Icon name="search" size={15}/><span>Search startups...</span><kbd>⌘ K</kbd></button><span className="topbar-divider"/><button className="top-profile" onClick={() => setView("My profile")}><span>{state.profile.name ? state.profile.name.split(" ").map((x) => x[0]).slice(0,2).join("").toUpperCase() : "Y"}</span><Icon name="dots" size={16}/></button></div></header>
       <div className="content-wrap">
-        {view === "Overview" && <section className="dashboard-page"><div className="welcome-row"><div><div className="section-kicker">YOUR NEXT MOVE STARTS HERE</div><h1>Good {new Date().getHours() < 12 ? "morning" : new Date().getHours() < 17 ? "afternoon" : "evening"}, {firstName}<span className="wave">✳</span></h1><p>Find roles that connect with what you’ve built and what you want to do next.</p></div><Button onClick={() => setView("Job matches")}><Icon name="search" size={16}/> Explore job matches</Button></div>
+        {view === "Overview" && <section className="dashboard-page"><div className="welcome-row"><div><div className="section-kicker">YOUR NEXT MOVE STARTS HERE</div><h1>{clock ? `Good ${clock.greeting}` : "Welcome"}, {firstName}<span className="wave">✳</span></h1><p>Find roles that connect with what you’ve built and what you want to do next.</p></div><Button onClick={() => setView("Job matches")}><Icon name="search" size={16}/> Explore job matches</Button></div>
           {profileCompletion < 70 && <div className="profile-nudge"><div className="nudge-icon"><Icon name="user"/></div><div className="nudge-copy"><strong>Make your matches more personal</strong><span>Add your skills and interests to see a clearer picture of where you fit.</span></div><div className="nudge-progress"><span>{profileCompletion}%</span><div><i style={{ width: `${profileCompletion}%` }}/></div></div><button onClick={() => setView("My profile")}>Complete profile <Icon name="arrow" size={14}/></button></div>}
           <div className="stat-grid"><Stat label="Job opportunities found" value={jobs.length.toString()} detail="From linked public sources" icon="search"/><Stat label="Saved opportunities" value={state.savedJobs.filter((entry) => entry.status !== "Archived").length.toString()} detail="Tracked in this browser" icon="bookmark"/><Stat label="Saved founders" value={state.saved.length.toString()} detail="People to follow up with" icon="user"/><Stat label="Email drafts" value={state.drafts.filter((d) => d.status !== "Archived").length.toString()} detail="Founder drafts; not sent" icon="mail"/></div>
           <div className="dashboard-grid"><section className="panel matches-panel"><div className="panel-heading"><div><span className="panel-eyebrow">CURATED FOR YOU</span><h2>Recommended startups</h2><p>Teams that line up with your experience and interests.</p></div><button className="inline-link" onClick={() => setView("Discover")}>View all <Icon name="arrow" size={14}/></button></div>{ranked.slice(0, 4).map(({ startup, match }) => <StartupRow key={startup.id} startup={startup} score={match.score} onOpen={() => setSelected(startup)}/>)}</section><section className="panel activity-panel"><div className="panel-heading"><div><span className="panel-eyebrow">YOUR WORKSPACE</span><h2>Recent activity</h2><p>A little progress goes a long way.</p></div><Icon name="clock" size={17}/></div>{state.activity.length ? <div className="activity-list">{state.activity.slice(0, 5).map((item, i) => <div className="activity-item" key={`${item}-${i}`}><span className="activity-dot"><Icon name={item.toLowerCase().includes("email") || item.toLowerCase().includes("draft") ? "mail" : "spark"} size={13}/></span><span>{item}</span><small>{i === 0 ? "Just now" : `${i + 1}h ago`}</small></div>)}</div> : <div className="empty-activity"><span className="empty-icon"><Icon name="spark" size={21}/></span><strong>Your next move starts here</strong><p>Explore a few teams and your recent activity will show up here.</p><button className="inline-link" onClick={() => setView("Discover")}>Explore startups <Icon name="arrow" size={14}/></button></div>}<button className="activity-footer" onClick={() => setView("Outreach")}>View outreach pipeline <Icon name="arrow" size={14}/></button></section></div>
@@ -471,7 +593,17 @@ export default function Home() {
         {view === "Outreach" && <section className="outreach-page"><div className="page-title-row"><div><div className="section-kicker">THE RELATIONSHIP, NOT JUST THE EMAIL</div><h1>Your outreach</h1><p>Keep track of thoughtful first steps and what comes next.</p></div><Button onClick={() => setView("Discover")}><Icon name="plus" size={16}/> Start an introduction</Button></div><div className="pipeline-stats">{statusOptions.slice(0, 5).map((status) => <div key={status}><span>{status}</span><b>{state.drafts.filter((d) => d.status === status).length}</b></div>)}</div><div className="panel outreach-table"><div className="table-head"><span>FOUNDER / COMPANY</span><span>INDUSTRY</span><span>STATUS</span><span>LAST UPDATED</span><span/></div>{state.drafts.some((draft) => draft.status !== "Archived") ? state.drafts.filter((d) => d.status !== "Archived").map((draft) => { const startup = companies.find((x) => x.id === draft.startupId); if (!startup) return null; return <div className="table-row" key={draft.id}><button className="table-company" onClick={() => { setActiveDraft(draft); setShowCompose(true); }}><Mark name={startup.company_name}/><span><b>{draft.founderName || startup.founder_name || "Founder unknown"}</b><small>{startup.company_name}</small></span></button><span className="table-industry">{startup.industry}</span><select className={`status-select status-${draft.status.toLowerCase().replaceAll(" ", "-")}`} value={draft.status} onChange={(e) => { const next = { ...draft, status: e.target.value as OutreachStatus, updatedAt: new Date().toISOString() }; upsertDraft(next); activity(`${startup.company_name} marked ${next.status.toLowerCase()}`); }} aria-label={`Status for ${startup.company_name}`}>{statusOptions.map((status) => <option key={status}>{status}</option>)}</select><span className="table-date">{new Date(draft.updatedAt).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}</span><button className="row-open" onClick={() => { setActiveDraft(draft); setShowCompose(true); }} aria-label="Open draft"><Icon name="arrow" size={15}/></button></div>; }) : <div className="table-empty"><span className="empty-icon"><Icon name="mail" size={21}/></span><strong>Your outreach pipeline is ready</strong><p>Start by finding a founder whose work connects with yours.</p><Button kind="secondary" onClick={() => setView("Discover")}>Explore founders <Icon name="arrow" size={14}/></Button></div>}</div><p className="outreach-footnote"><Icon name="clock" size={14}/> A test email is only sent to the email address on your profile. Contacted and Replied are manual tracking statuses.</p></section>}
 
         {view === "My profile" && <section className="profile-page"><div className="page-title-row"><div><div className="section-kicker">A LITTLE CONTEXT GOES A LONG WAY</div><h1>Your profile</h1><p>Share what you’ve worked on and what you want to work on next.</p></div><Button onClick={() => { activity("Updated your candidate profile"); notify("Profile saved in this browser"); }}><Icon name="check" size={15}/> Save profile</Button></div><div className="profile-layout"><aside className="profile-menu"><span className="profile-avatar-large">{state.profile.name ? state.profile.name.split(" ").map((x) => x[0]).slice(0,2).join("").toUpperCase() : "Y"}</span><strong>{state.profile.name || "Your name"}</strong><span>{state.profile.email || "Add an email address"}</span><div className="completion-box"><div><span>Profile strength</span><b>{profileCompletion}%</b></div><div className="progress-track"><i style={{ width: `${profileCompletion}%` }}/></div><small>A more complete profile gives you more useful matches.</small></div><div className="profile-tabs">{["About you","Your experience","What you’re looking for"].map((x) => <button key={x} className={profileTab === x ? "profile-tab active" : "profile-tab"} onClick={() => setProfileTab(x)}>{x}<Icon name="arrow" size={14}/></button>)}</div></aside><div className="panel profile-form"><div className="form-section-heading"><div><h2>{profileTab}</h2><p>{profileTab === "About you" ? "A few basics help founders understand who you are." : profileTab === "Your experience" ? "Highlight the skills and work you’d like to bring to a team." : "Tell us what kinds of problems and places interest you."}</p></div><span className="private-note"><Icon name="check" size={13}/> Private to you</span></div><label className="resume-drop"><span className="resume-icon"><Icon name="upload" size={19}/></span><span><b>Have a resume? Add it as a starting point.</b><small>PDF only · We extract text locally in your browser. Review everything before saving.</small></span><span className="button button-outline">Upload PDF<input type="file" accept="application/pdf" onChange={(e) => onResume(e.target.files?.[0])}/></span></label><div className="form-grid">{profileTab === "About you" && <><Field label="Full name" value={state.profile.name} onChange={(v) => updateProfile("name",v)} placeholder="e.g. Ananya Rao"/><Field label="Email address" value={state.profile.email} onChange={(v) => updateProfile("email",v)} placeholder="you@example.com" type="email"/><Field label="Education" value={state.profile.education} onChange={(v) => updateProfile("education",v)} placeholder="Degree, institution, graduation year"/><Field label="Preferred locations" value={state.profile.locations} onChange={(v) => updateProfile("locations",v)} placeholder="Bengaluru, Mumbai, Remote" hint="Separate multiple locations with commas."/></>}{profileTab === "Your experience" && <><Field label="Skills" value={state.profile.skills} onChange={(v) => updateProfile("skills",v)} placeholder="React, TypeScript, Python, SQL" multiline hint="Add skills you can confidently discuss."/><Field label="Experience" value={state.profile.experience} onChange={(v) => updateProfile("experience",v)} placeholder="Internships, roles, or relevant experience" multiline/><Field label="Projects" value={state.profile.projects} onChange={(v) => updateProfile("projects",v)} placeholder="What did you build? What was your contribution?" multiline/></>}{profileTab === "What you’re looking for" && <><Field label="Preferred industries" value={state.profile.industries} onChange={(v) => updateProfile("industries",v)} placeholder="AI, developer tools, fintech" multiline hint="Separate multiple industries with commas."/><Field label="Career interests" value={state.profile.interests} onChange={(v) => updateProfile("interests",v)} placeholder="The problems, roles, and domains you care about" multiline/><div className="match-explainer"><span className="nudge-icon"><Icon name="chart"/></span><div><b>How your match score works</b><p>Skill overlap 35% · Industry interest 25% · Experience relevance 20% · Location 10% · Career interest 10%. Empty profile sections contribute zero until you add information.</p></div></div></>}</div><div className="form-footer"><span>Changes save automatically in this browser.</span><Button kind="secondary" onClick={() => { setProfileTab(profileTab === "About you" ? "Your experience" : profileTab === "Your experience" ? "What you’re looking for" : "About you"); }}>Continue <Icon name="arrow" size={14}/></Button></div></div></div></section>}
+        {view === "My profile" && state.resumeEvidence.length > 0 && <ResumeEvidenceReview evidence={state.resumeEvidence} onEdit={editResumeEvidence} onReview={reviewResumeEvidence}/>}
       </div>
+      {view === "My profile" && resumeProcessing && <div className="content-wrap"><div className="jobs-loading" role="status"><span className="jobs-spinner"/><strong>Reading your PDF locally…</strong><span>Resume text is not uploaded to FOUNDR servers.</span></div></div>}
+      {view === "Overview" && <div className="content-wrap dashboard-application-stats"><div className="panel-heading"><div><span className="panel-eyebrow">RECORDED BY YOU</span><h2>Application pipeline</h2><p>Counts use statuses and reminders you entered; FOUNDR does not infer applications or replies.</p></div></div><div className="pipeline-stats">
+        <div><span>Applications tracked</span><b>{recordedApplications}</b></div>
+        <div><span>Applied</span><b>{state.savedJobs.filter((entry) => entry.status === "Applied").length}</b></div>
+        <div><span>Interviewing</span><b>{state.savedJobs.filter((entry) => entry.status === "Interviewing").length}</b></div>
+        <div><span>Offers</span><b>{state.savedJobs.filter((entry) => entry.status === "Offer").length}</b></div>
+        <div><span>Follow-ups due</span><b>{followUpsDue}</b></div>
+        <div><span>Job outreach drafts</span><b>{state.jobDrafts.length}</b></div>
+      </div></div>}
       {(view === "Job matches" || view === "Saved jobs") && <div className="content-wrap jobs-content">
         {view === "Job matches" && <section className="browse-page jobs-page">
           <div className="page-title-row"><div><div className="section-kicker">ROLES, NOT JUST COMPANIES</div><h1>Find your next opportunity</h1><p>Real job listings ranked against your profile, with the evidence behind every match.</p></div><Button onClick={runJobDiscovery} disabled={jobsLoading}><Icon name="search" size={16}/>{jobsLoading ? "Checking listings…" : "Refresh opportunities"}</Button></div>
@@ -488,7 +620,7 @@ export default function Home() {
           {jobsLoading && <div role="status" className="jobs-loading"><span className="jobs-spinner"/><strong>Checking public job sources…</strong><span>Your profile stays in this browser; it is not sent to job providers.</span></div>}
           {!jobsLoading && jobs.length === 0 && !jobsError && <Empty title="Start with real job listings" text="FOUNDR checks public sources for software, backend, AI, ML, and related engineering roles. No sample listings are shown." action="Discover opportunities" onAction={runJobDiscovery}/>}
           {!jobsLoading && jobs.length > 0 && filteredJobs.length === 0 && <Empty title="No opportunities match these filters" text="Try a different search or clear the location, work-mode, employment, or date filters." action="Clear filters" onAction={() => { setJobQuery(""); setJobLocation(""); setJobWorkMode("All work modes"); setJobType("All types"); setJobFreshnessFilter("All dates"); }}/>}
-          <div className="job-list">{filteredJobs.map(({ opportunity, match }) => <JobCard key={opportunity.id} opportunity={opportunity} match={match} saved={state.savedJobs.some((entry) => entry.opportunity.id === opportunity.id)} onSave={() => saveJob(opportunity)} onDismiss={() => dismissJob(opportunity)}/>)}</div>
+          <div className="job-list">{filteredJobs.map(({ opportunity, match }) => <JobCard key={opportunity.id} opportunity={opportunity} match={match} saved={state.savedJobs.some((entry) => entry.opportunity.id === opportunity.id)} onSave={() => saveJob(opportunity)} onDismiss={() => dismissJob(opportunity)} onDraft={() => openJobDraft(opportunity)}/>)}</div>
           <div className="job-attribution"><span>Job listings provided by</span><a href="https://remotive.com/" target="_blank" rel="noreferrer">Remotive <Icon name="external" size={12}/></a><a href="https://www.arbeitnow.com/" target="_blank" rel="noreferrer">Arbeitnow <Icon name="external" size={12}/></a><span>Open the original listing to verify availability and apply.</span></div>
         </section>}
         {view === "Saved jobs" && <section className="browse-page jobs-page">
@@ -496,11 +628,12 @@ export default function Home() {
           <div className="saved-job-tools"><label className="browse-search"><Icon name="search"/><input value={jobQuery} onChange={(event) => setJobQuery(event.target.value)} placeholder="Search saved roles..."/></label><label className="job-location-filter"><Icon name="location" size={15}/><input value={jobLocation} onChange={(event) => setJobLocation(event.target.value)} placeholder="Filter by location"/></label><label className="show-archived-jobs"><input type="checkbox" checked={showArchivedJobs} onChange={(event) => setShowArchivedJobs(event.target.checked)}/> Include archived</label></div>
           <div className="result-meta"><span><b>{visibleSavedJobs.length}</b> saved opportunities <span>·</span> status and notes are stored in this browser</span></div>
           {!visibleSavedJobs.length && <Empty title={showArchivedJobs ? "No saved opportunities yet" : "Your opportunity list is still open"} text="Save a relevant role from Job matches to track its status, notes, and last interaction." action="Discover jobs" onAction={() => setView("Job matches")}/>}
-          <div className="job-list">{visibleSavedJobs.map(({ entry, match }) => <JobCard key={entry.opportunity.id} opportunity={entry.opportunity} match={match} savedEntry={entry} saved onSave={() => saveJob(entry.opportunity)} onStatusChange={(status) => updateSavedJob(entry.opportunity.id, { status })} onNotesChange={(notes) => updateSavedJob(entry.opportunity.id, { notes })}/>)}</div>
+          <div className="job-list">{visibleSavedJobs.map(({ entry, match }) => <JobCard key={`${entry.opportunity.id}-${entry.savedAt}`} opportunity={entry.opportunity} match={match} savedEntry={entry} saved onSave={() => saveJob(entry.opportunity)} onStatusChange={(status) => updateSavedJob(entry.opportunity.id, { status })} onNotesChange={(notes) => updateSavedJob(entry.opportunity.id, { notes })} onDateChange={(field, value) => updateSavedJob(entry.opportunity.id, field === "appliedAt" ? { appliedAt: value } : { followUpAt: value })} onContactAdd={(contact) => addRecruiterContact(entry.opportunity.id, contact)} onDraft={() => openJobDraft(entry.opportunity)}/>)}</div>
         </section>}
       </div>}
     </main>
     {selected && <StartupDetail startup={selected} profile={state.profile} score={scoreStartup(state.profile, selected)} saved={state.saved.includes(selected.id)} onClose={() => setSelected(null)} onSave={() => toggleSave(selected)} onDraft={(founder) => createDraft(selected, founder)}/>}
+    {jobDraftTarget && <JobDraftModal key={jobDraftTarget.id} opportunity={jobDraftTarget} profile={state.profile} match={matchOpportunity(state.profile, jobDraftTarget, rankingTime, state.resumeEvidence)} existingDraft={state.jobDrafts.find((draft) => draft.opportunityId === jobDraftTarget.id)} onClose={() => setJobDraftTarget(null)} onSave={saveJobDraft}/>}
     {showCompose && activeDraft && <ComposeModal draft={activeDraft} startup={companies.find((x) => x.id === activeDraft.startupId)!} aiStatus={aiStatus} testSending={testSending} onClose={() => { setShowCompose(false); setAiStatus(""); }} onChange={(field, value) => { const next = { ...activeDraft, [field]: value, updatedAt: new Date().toISOString() }; setActiveDraft(next); upsertDraft(next); }} onGenerate={generateWithAI} onSave={saveDraft} onCopy={copyDraft} onSendTest={sendTest}/>}
     {searchOpen && <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setSearchOpen(false); }}><div className="command-modal"><div className="command-input"><Icon name="search"/><input autoFocus placeholder="Search companies, founders..." value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") setSearchOpen(false); }}/><kbd>ESC</kbd></div><span className="command-label">STARTUPS</span>{ranked.filter(({ startup }) => (startup.company_name + startup.industry + (startup.founder_name ?? "")).toLowerCase().includes(query.toLowerCase())).slice(0, 6).map(({ startup, match }) => <button className="command-result" key={startup.id} onClick={() => { setSearchOpen(false); setView("Discover"); setSelected(startup); }}><Mark name={startup.company_name}/><span><b>{startup.company_name}</b><small>{startup.founder_name} · {startup.location}</small></span><strong>{match.score}%</strong></button>)}<div className="command-footer"><span>Type to search</span><span>ESC to close</span></div></div></div>}
     {toast && <div className="toast"><Icon name="check" size={16}/>{toast}</div>}
@@ -512,6 +645,64 @@ function StartupRow({ startup, score, onOpen }: { startup: Startup; score: numbe
 function StartupCard({ startup, score, saved, onOpen, onSave }: { startup: Startup; score: number; saved: boolean; onOpen: () => void; onSave: () => void }) { return <article className="startup-card"><div className="card-topline"><Mark name={startup.company_name}/><button className={`save-button ${saved ? "is-saved" : ""}`} onClick={onSave} aria-label={saved ? "Remove saved startup" : "Save startup"}><Icon name="bookmark" size={17}/></button></div><div className="card-company"><h3>{startup.company_name}</h3><span>{startup.founder_name?.split(/[&,]/)[0] ?? "Founder information unavailable"}</span></div><p className="card-description">{startup.description}</p><div className="tag-row"><span>{startup.industry}</span><span><Icon name="location" size={12}/>{startup.location}</span>{startup.hiring_signal === true && <span className="hiring-signal" title="YC’s public listing marks this company as hiring; check the source for current openings.">YC lists hiring</span>}</div><div className="card-match"><div><b>{score}%</b><span> match</span></div><div className="match-track"><i style={{ width: `${score}%` }}/></div><button onClick={onOpen}>See why <Icon name="arrow" size={13}/></button></div></article>; }
 function Empty({ title, text, action, onAction }: { title: string; text: string; action: string; onAction: () => void }) { return <div className="empty-state"><span className="empty-icon"><Icon name="search" size={20}/></span><strong>{title}</strong><p>{text}</p><Button kind="secondary" onClick={onAction}>{action} <Icon name="arrow" size={14}/></Button></div>; }
 
+function ContactEntryForm({ onAdd }: { onAdd: (contact: RecruiterContact) => void }) {
+  const [name, setName] = useState("");
+  const [title, setTitle] = useState("");
+  const [profileUrl, setProfileUrl] = useState("");
+  const [sourceUrl, setSourceUrl] = useState("");
+  const [error, setError] = useState("");
+  return <form className="contact-entry-form" onSubmit={(event) => {
+    event.preventDefault();
+    const safeProfile = safePublicHttpsUrl(profileUrl.trim());
+    const safeSource = safePublicHttpsUrl(sourceUrl.trim());
+    if (!name.trim() || !title.trim() || !safeProfile || !safeSource) {
+      setError("Enter a name, role, and public HTTPS profile and source link.");
+      return;
+    }
+    onAdd({
+      id: crypto.randomUUID(),
+      name: name.trim().slice(0, 120),
+      title: title.trim().slice(0, 160),
+      profileUrl: safeProfile,
+      sourceUrl: safeSource,
+      addedAt: new Date().toISOString(),
+      verificationStatus: "user-supplied",
+    });
+    setName(""); setTitle(""); setProfileUrl(""); setSourceUrl(""); setError("");
+  }}>
+    <b>Add a public recruiter or hiring contact</b>
+    <small>Enter a contact you found yourself and cite its public profile and source. FOUNDR does not discover or verify identities.</small>
+    <div><input value={name} onChange={(event) => setName(event.target.value)} placeholder="Name" aria-label="Contact name" maxLength={120}/><input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Role" aria-label="Contact role" maxLength={160}/></div>
+    <div><input type="url" value={profileUrl} onChange={(event) => setProfileUrl(event.target.value)} placeholder="https://public-profile.example" aria-label="Public profile URL"/><input type="url" value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} placeholder="https://source.example" aria-label="Source URL"/></div>
+    {error && <span role="alert">{error}</span>}
+    <Button kind="secondary" type="submit"><Icon name="plus" size={14}/> Save contact</Button>
+  </form>;
+}
+
+function ResumeEvidenceReview({
+  evidence,
+  onEdit,
+  onReview,
+}: {
+  evidence: AppState["resumeEvidence"];
+  onEdit: (id: string, value: string) => void;
+  onReview: (id: string, status: "accepted" | "dismissed") => void;
+}) {
+  const pending = evidence.filter((item) => item.status === "pending");
+  return <section className="panel resume-evidence-review" aria-label="Review resume evidence">
+    <div className="panel-heading">
+      <div><span className="panel-eyebrow">LOCAL RESUME EXTRACTION</span><h2>Review extracted evidence</h2><p>Confirm or dismiss each item before it affects your matching profile.</p></div>
+      <span className="resume-evidence-count">{pending.length} pending · {evidence.filter((item) => item.status === "accepted").length} accepted</span>
+    </div>
+    {pending.length ? <div className="resume-evidence-items">{pending.map((item) => <article className="resume-evidence-item" key={item.id}>
+      <div className="resume-evidence-meta"><b>{item.kind === "skill" ? "Skill" : item.kind === "achievement" ? "Achievement evidence" : "Resume section"}</b><span>{item.section} · {item.field}</span></div>
+      <textarea aria-label={`Edit ${item.kind} extracted from ${item.section}`} value={item.value} onChange={(event) => onEdit(item.id, event.target.value)} maxLength={1800}/>
+      <p><b>Source excerpt:</b> {item.excerpt || "No excerpt available"}</p>
+      <div className="resume-evidence-actions"><Button kind="secondary" onClick={() => onReview(item.id, "accepted")}><Icon name="check" size={14}/> Accept</Button><Button kind="ghost" onClick={() => onReview(item.id, "dismissed")}>Dismiss</Button></div>
+    </article>)}</div> : <div className="resume-evidence-empty"><strong>No items need review.</strong><span>Future resume uploads will appear here before affecting your profile.</span></div>}
+  </section>;
+}
+
 function JobCard({
   opportunity,
   match,
@@ -521,6 +712,9 @@ function JobCard({
   onDismiss,
   onStatusChange,
   onNotesChange,
+  onDateChange,
+  onDraft,
+  onContactAdd,
 }: {
   opportunity: JobOpportunity;
   match: OpportunityMatch;
@@ -530,8 +724,13 @@ function JobCard({
   onDismiss?: () => void;
   onStatusChange?: (status: SavedJobStatus) => void;
   onNotesChange?: (notes: string) => void;
+  onDateChange?: (field: "appliedAt" | "followUpAt", value: string | null) => void;
+  onDraft: () => void;
+  onContactAdd?: (contact: RecruiterContact) => void;
 }) {
+  const [notesDraft, setNotesDraft] = useState(savedEntry?.notes ?? "");
   const freshness = getJobFreshness(opportunity.createdAt);
+  const intelligence = analyzeOpportunity(opportunity);
   const freshnessLabel = freshness.state === "stale"
     ? `Potentially stale · ${freshness.ageDays} days old`
     : freshness.state === "aging"
@@ -561,7 +760,10 @@ function JobCard({
     <section className="job-intelligence" aria-label="FOUNDR opportunity match explanation">
       <div className="job-intelligence-heading"><div><span className="panel-eyebrow">FOUNDR MATCH NOTES</span><h3>Why consider this role</h3></div><small>Based on your profile and the source listing—not a hiring prediction.</small></div>
       {match.strengths.length ? <ul className="job-strengths">{match.strengths.map((strength) => <li key={strength}><Icon name="check" size={14}/>{strength}</li>)}</ul> : <p className="job-no-evidence">No exact profile overlap was found in the available listing text. That is not evidence that you are unqualified.</p>}
-      {match.jobSkills.length > 0 && <div className="job-skill-notes"><span><b>Skills named in listing:</b> {match.jobSkills.join(", ")}</span>{match.missingSkills.length > 0 && <span className="job-skill-gaps"><b>Not found in your profile:</b> {match.missingSkills.join(", ")} <small>These may not all be hard requirements.</small></span>}</div>}
+      {match.jobSkills.length > 0 && <div className="job-skill-notes"><span><b>Skills named in listing:</b> {match.jobSkills.join(", ")}</span>{match.missingEvidenceSkills.length > 0 && <span className="job-skill-gaps"><b>Not currently evidenced in your profile:</b> {match.missingEvidenceSkills.join(", ")} <small>This is missing information, not confirmation that you lack these skills.</small></span>}</div>}
+      {match.transferableSkills.length > 0 && <div className="job-transferable"><b>Adjacent evidence to review</b><span>{match.transferableSkills.map((item) => `${item.relatedSkill} → ${item.requestedSkill}`).join(" · ")}</span><small>These adjacent skills do not count as direct matches.</small></div>}
+      {match.relevantProjects.length > 0 && <div className="job-evidence-list"><b>Relevant project details from your profile</b>{match.relevantProjects.map((project) => <span key={project}>{project}</span>)}</div>}
+      {match.evidenceMatches.length > 0 && <div className="job-evidence-list"><b>Accepted resume evidence</b>{match.evidenceMatches.map((item, index) => <span key={`${item.skill}-${item.section}-${index}`}><strong>{item.skill}</strong> · {item.section}: {item.excerpt}</span>)}</div>}
       <div className="job-score-breakdown">
         <div className="job-score-caption">Weighted evidence score · {match.coverage}% of scoring dimensions available</div>
         {dimensions.map(([label, dimension]) => <div className="job-score-row" key={label}><span>{label}</span><div><i style={{ width: `${dimension.score ?? 0}%` }}/></div><b>{dimension.score === null ? "Not scored" : `${dimension.score}%`}</b></div>)}
@@ -569,18 +771,148 @@ function JobCard({
       {match.concerns.length > 0 && <ul className="job-concerns">{match.concerns.map((concern) => <li key={concern}>{concern}</li>)}</ul>}
       <p className="job-recommendation"><b>Suggested next step:</b> {match.recommendedAction}</p>
     </section>
+    <details className="opportunity-intelligence">
+      <summary>Opportunity intelligence <span>Extracted from the public job listing</span></summary>
+      <div className="opportunity-intelligence-content">
+        <p><b>Role summary</b>{intelligence.roleSummary || "The source did not provide a role description."}</p>
+        {intelligence.responsibilities.length > 0 && <div><b>Responsibilities in listing</b><ul>{intelligence.responsibilities.map((item) => <li key={item}>{item}</li>)}</ul></div>}
+        {intelligence.requiredQualifications.length > 0 && <div><b>Required qualifications in listing</b><ul>{intelligence.requiredQualifications.map((item) => <li key={item}>{item}</li>)}</ul></div>}
+        {intelligence.preferredQualifications.length > 0 && <div><b>Preferred qualifications in listing</b><ul>{intelligence.preferredQualifications.map((item) => <li key={item}>{item}</li>)}</ul></div>}
+        {intelligence.requirements.length > 0 && <div><b>Skill requirement evidence</b><ul>{intelligence.requirements.map((requirement) => <li key={requirement.skill}><strong>{requirement.skill}</strong> · {requirement.priority} · “{requirement.evidence}”</li>)}</ul></div>}
+        <p className="company-context-note"><b>Company overview</b>{intelligence.companyOverviewNotice}</p>
+        {intelligence.interviewPreparation.length > 0 && <div className="job-preparation"><b>Interview preparation ideas · suggestions, not predictions</b><ul>{intelligence.interviewPreparation.map((suggestion) => <li key={suggestion}>{suggestion}</li>)}</ul></div>}
+        <a href={intelligence.sourceUrl} target="_blank" rel="noreferrer">Verify details on the original listing <Icon name="external" size={12}/></a>
+      </div>
+    </details>
     {savedEntry && <section className="saved-job-management">
       <label><span>Application status <small>Manual tracking</small></span><select className={`status-select status-${savedEntry.status.toLowerCase()}`} value={savedEntry.status} onChange={(event) => onStatusChange?.(event.target.value as SavedJobStatus)} aria-label={`Application status for ${opportunity.title}`}>{jobStatuses.map((status) => <option key={status}>{status}</option>)}</select></label>
-      <label className="saved-job-notes"><span>Notes</span><textarea value={savedEntry.notes} onChange={(event) => onNotesChange?.(event.target.value)} placeholder="Add an application note or follow-up reminder..."/></label>
+      <label><span>Applied date</span><input type="date" value={savedEntry.appliedAt?.slice(0, 10) ?? ""} onChange={(event) => onDateChange?.("appliedAt", event.target.value ? new Date(`${event.target.value}T12:00:00.000Z`).toISOString() : null)}/></label>
+      <label><span>Follow-up reminder</span><input type="date" value={savedEntry.followUpAt?.slice(0, 10) ?? ""} onChange={(event) => onDateChange?.("followUpAt", event.target.value ? new Date(`${event.target.value}T12:00:00.000Z`).toISOString() : null)}/></label>
+      <label className="saved-job-notes"><span>Notes</span><textarea value={notesDraft} maxLength={5000} onChange={(event) => setNotesDraft(event.target.value)} placeholder="Add an application note or follow-up reminder..."/><Button kind="secondary" disabled={notesDraft === savedEntry.notes} onClick={() => onNotesChange?.(notesDraft)}>Save note</Button></label>
       <small>Saved {new Date(savedEntry.savedAt).toLocaleDateString()} · Last updated {new Date(savedEntry.lastInteractionAt).toLocaleDateString()}</small>
+      {savedEntry.contacts && savedEntry.contacts.length > 0 && <div className="saved-contact-list"><b>User-supplied professional contacts</b>{savedEntry.contacts.map((contact) => <span key={contact.id}><a href={contact.profileUrl} target="_blank" rel="noreferrer">{contact.name} · {contact.title} <Icon name="external" size={11}/></a> <a href={contact.sourceUrl} target="_blank" rel="noreferrer">Source</a> · not independently verified</span>)}</div>}
+      {onContactAdd && <ContactEntryForm onAdd={onContactAdd}/>}
+      {savedEntry.interactions && savedEntry.interactions.length > 0 && <details className="application-history"><summary>Interaction history · {savedEntry.interactions.length}</summary><ul>{[...savedEntry.interactions].reverse().slice(0, 8).map((interaction) => <li key={interaction.id}><span>{interaction.detail}</span><small>{new Date(interaction.at).toLocaleString()}</small></li>)}</ul></details>}
     </section>}
     <footer className="job-card-actions">
       <a className="button button-primary" href={opportunity.listingUrl} target="_blank" rel="noreferrer">View listing / apply <Icon name="external" size={14}/></a>
       <Button kind={saved ? "secondary" : "outline"} onClick={onSave}><Icon name="bookmark" size={14}/>{saved ? "Remove saved" : "Save opportunity"}</Button>
+      <Button kind="outline" onClick={onDraft}><Icon name="mail" size={14}/> Draft a message</Button>
       {onDismiss && <Button kind="ghost" onClick={onDismiss}>Not for me</Button>}
       <div className="job-source-links">{opportunity.sources.map((source) => <a key={`${source.name}:${source.url}`} href={source.url} target="_blank" rel="noreferrer">Source: {source.name} <Icon name="external" size={11}/></a>)}</div>
     </footer>
   </article>;
+}
+
+function JobDraftModal({
+  opportunity,
+  profile,
+  match,
+  existingDraft,
+  onClose,
+  onSave,
+}: {
+  opportunity: JobOpportunity;
+  profile: Profile;
+  match: OpportunityMatch;
+  existingDraft?: JobApplicationDraft;
+  onClose: () => void;
+  onSave: (draft: JobApplicationDraft) => void;
+}) {
+  const [type, setType] = useState<JobDraftType>(existingDraft?.type ?? "application-email");
+  const [recipientName, setRecipientName] = useState(existingDraft?.recipientName ?? "");
+  const [recipientRole, setRecipientRole] = useState(existingDraft?.recipientRole ?? "");
+  const [priorContext, setPriorContext] = useState("");
+  const [subject, setSubject] = useState(existingDraft?.subject ?? "");
+  const [body, setBody] = useState(existingDraft?.body ?? "");
+  const [source, setSource] = useState<JobApplicationDraft["source"]>(existingDraft?.source ?? "template");
+  const [contextUsed, setContextUsed] = useState(existingDraft?.contextUsed ?? []);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const typeLabels: Record<JobDraftType, string> = {
+    "recruiter-introduction": "Recruiter introduction",
+    "hiring-manager-message": "Hiring manager message",
+    "linkedin-message": "LinkedIn message",
+    "application-email": "Application email",
+    "cover-letter": "Short cover letter",
+    "follow-up": "Follow-up",
+  };
+  const generate = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const response = await fetch("/api/generate-job-draft", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type,
+          profile: {
+            name: profile.name,
+            education: profile.education,
+            experience: profile.experience,
+            skills: profile.skills,
+            projects: profile.projects,
+          },
+          job: opportunity,
+          recipient: { name: recipientName, role: recipientRole },
+          priorContext,
+        }),
+      });
+      const data: unknown = await response.json();
+      if (!response.ok) {
+        const message = data && typeof data === "object" && "error" in data && typeof data.error === "string" ? data.error : "Could not generate the draft.";
+        throw new Error(message);
+      }
+      if (!data || typeof data !== "object" || !("subject" in data) || typeof data.subject !== "string" ||
+          !("body" in data) || typeof data.body !== "string" || !("contextUsed" in data) || !Array.isArray(data.contextUsed)) {
+        throw new Error("The draft service returned an invalid response.");
+      }
+      setSubject(data.subject);
+      setBody(data.body);
+      setContextUsed(data.contextUsed as NonNullable<JobApplicationDraft["contextUsed"]>);
+      setSource("source" in data && data.source === "ollama" ? "ollama" : "template");
+    } catch (generationError) {
+      setError(generationError instanceof Error ? generationError.message : "Could not generate the draft.");
+    } finally {
+      setLoading(false);
+    }
+  };
+  const save = () => {
+    if (!body.trim()) { setError("Generate or write a message before saving."); return; }
+    onSave({
+      id: existingDraft?.id ?? crypto.randomUUID(),
+      opportunityId: opportunity.id,
+      type,
+      recipientName: recipientName.trim(),
+      recipientRole: recipientRole.trim(),
+      subject: subject.trim(),
+      body: body.trim(),
+      source,
+      contextUsed,
+      updatedAt: new Date().toISOString(),
+    });
+  };
+  return <div className="modal-backdrop compose-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+    <section className="job-draft-modal" role="dialog" aria-modal="true" aria-labelledby="job-draft-title">
+      <header className="compose-header"><div><span className="section-kicker">EDITABLE APPLICATION ASSISTANT</span><h2 id="job-draft-title">Draft for {opportunity.title}</h2><p>{opportunity.company} · Nothing is sent from this workflow.</p></div><button className="close-button" onClick={onClose} aria-label="Close draft"><Icon name="close"/></button></header>
+      <div className="job-draft-form">
+        <label className="field"><span className="field-label">Message type</span><select value={type} onChange={(event) => setType(event.target.value as JobDraftType)}>{jobDraftTypes.map((draftType) => <option value={draftType} key={draftType}>{typeLabels[draftType]}</option>)}</select></label>
+        <div className="job-draft-recipient"><Field label="Recipient name (optional)" value={recipientName} onChange={setRecipientName} placeholder="Only enter a verified recipient"/><Field label="Recipient role (optional)" value={recipientRole} onChange={setRecipientRole} placeholder="Recruiter, hiring manager..."/></div>
+        {type === "follow-up" && <Field label="What actually happened before this follow-up?" value={priorContext} onChange={setPriorContext} placeholder="e.g. I applied through the company careers page last Tuesday" multiline hint="Required so the draft does not invent a prior interaction."/>}
+        <Button onClick={generate} disabled={loading || (type === "follow-up" && priorContext.trim().length < 8)}><Icon name="spark" size={15}/>{loading ? "Preparing draft…" : existingDraft ? "Regenerate draft" : "Generate draft"}</Button>
+        {error && <div className="job-draft-error" role="alert">{error}</div>}
+        {body && <>
+          {type !== "linkedin-message" && <Field label="Subject" value={subject} onChange={setSubject} placeholder="Subject line"/>}
+          <Field label="Message (editable)" value={body} onChange={setBody} multiline placeholder="Generate a draft or write your own."/>
+          <div className="job-draft-source" role="status">{source === "ollama" ? "Generated by your configured local Ollama model; verify every statement." : "FOUNDR template draft; Ollama is unavailable or not configured."}</div>
+          {contextUsed.length > 0 && <div className="job-draft-context"><b>Context used</b>{contextUsed.map((context, index) => <span key={`${context.kind}-${index}`}>{context.url ? <a href={context.url} target="_blank" rel="noreferrer">{context.label} <Icon name="external" size={11}/></a> : context.label}</span>)}</div>}
+          <div className="job-draft-context"><b>Matching evidence for your review</b>{match.evidenceMatches.slice(0, 5).map((item, index) => <span key={`${item.skill}-${index}`}>{item.skill} · {item.section}: {item.excerpt}</span>)}{!match.evidenceMatches.length && <span>No accepted resume evidence matched directly; confirm the draft against your experience before using it.</span>}</div>
+          <div className="job-draft-actions"><Button kind="ghost" onClick={onClose}>Cancel</Button><Button onClick={save}><Icon name="check" size={14}/> Save editable draft</Button></div>
+        </>}
+        <p className="send-disclaimer">No email, LinkedIn message, or application is sent. Review and copy the saved text yourself.</p>
+      </div>
+    </section>
+  </div>;
 }
 
 function StartupDetail({ startup, profile, score, saved, onClose, onSave, onDraft }: { startup: Startup; profile: Profile; score: ReturnType<typeof scoreStartup>; saved: boolean; onClose: () => void; onSave: () => void; onDraft: (founder?: FounderEvidence) => void }) {

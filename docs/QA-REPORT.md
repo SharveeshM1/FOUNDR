@@ -91,6 +91,26 @@ Before the latest isolated checks, the changed UI, API route, shared types, matc
 - Called `/api/generate-email` with synthetic candidate/company/founder context. It returned `source: template`, greeted the selected founder, used the evidence-backed shared term, and returned no recipient address. This verifies the deterministic fallback, not Ollama inference.
 - At this closure milestone, eight then-current discovery helper tests, ESLint, TypeScript and a Webpack production build passed in `/private/tmp/foundr-audit`, an isolated copy of the tracked source. The source-checkout lint/type commands stalled without diagnostics; the later isolated lint/type/build passes are recorded in the checks table above.
 - The required methodology has exact assignment headings and a per-1,000-record cost explanation in `docs/PRODUCT-METHODOLOGY.md`. A shareable Google Doc could not be created: this workspace has no connected Docs session and its Google Drive connector is disabled by the administrator. No Google Docs link is available or claimed.
+
+## Resume-grounded workflow increment
+
+This section supersedes earlier test-count summaries for the current uncommitted source. It covers reviewed resume evidence, job matching and analysis, editable job drafts, manual application tracking, and the static-page clock fix.
+
+| Check | Result |
+| --- | --- |
+| `node --test tests/*.test.mjs` in the repository | Pass: **33 passed, 0 failed**. Includes resume extraction/evidence validation, accepted-evidence matching, deterministic ranking, opportunity analysis, draft input validation, template behavior, existing discovery, and job-source normalization. |
+| `npm run lint` in `/private/tmp/foundr-audit` after syncing current `src/` and `tests/` | Pass: exit 0, no warnings. |
+| `npx --no-install next typegen` in the isolated copy | Pass: route types generated. |
+| `npx --no-install tsc --noEmit --pretty false` in the isolated copy | Pass: exit 0. |
+| `npm run build` in the isolated copy | Pass: Webpack production build, TypeScript, and static page generation completed. Routes include `/api/generate-job-draft`. |
+| Built homepage smoke check | Pass: `GET /` returned HTTP 200. |
+| Job draft API smoke check | Pass: malformed/unsupported input returned HTTP 400. A synthetic valid listing/profile request returned HTTP 200 with an editable deterministic template and listing provenance when Ollama was unavailable. No message was sent. |
+| `git diff --check` | Pass on the final worktree after documentation updates. |
+| Browser end-to-end testing | Not run for this increment. |
+
+The first production build exposed Next.js 16 Cache Components rejecting current-time reads during Client Component prerender. The dashboard now initializes its clock after mount, and ranking/freshness helpers receive an explicit timestamp rather than reading the clock during render. The production build passed after this correction. The runtime-validation MCP tool and repository eval plan were not available in this workspace; validation was performed with the project's commands and a local production HTTP smoke check instead.
+
+Resume extraction and matching are deterministic, local, and heuristic; no OCR or semantic model was added. Optional Ollama inference was not tested against a functioning model. Gmail/Outlook OAuth, recruiter discovery, inbox/reply sync, scheduled reminders, and actual job-outreach sending remain unimplemented. All candidate/application state remains in browser localStorage.
 - The Next.js agent-feedback reporting command produced no output during normal or escalated execution and was stopped; no feedback report was emitted.
 - A synthetic headless Chrome run completed the landing-page onboarding, live discovery, founder detail, and selected-person draft flow. It showed 45 total cards (40 bundled plus five new results), two sourced founder profiles with two biographies in the opened detail, and a draft greeting the selected founder. After refresh, the synthetic profile and founder-specific draft remained in browser storage. No outreach was sent and no screenshot was captured in this run.
 - The email-generation API fallback was exercised with long but valid synthetic profile/company text and a configured unreachable local model URL: it returned a concise 786-character template, addressed the selected founder, and exposed neither a candidate nor founder recipient field. Invalid profile and URL inputs returned 400. The API now sends only allow-listed candidate/company/founder context to the optional model, excluding candidate email and discovered contact addresses.

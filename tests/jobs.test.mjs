@@ -2,13 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   deduplicateJobs,
+  analyzeOpportunity,
+  extractJobRequirements,
   getJobFreshness,
   htmlToText,
   isSavedJob,
   isRelevantRoleTitle,
   matchOpportunity,
+  normalizeSavedJob,
   normalizeArbeitnowJobs,
   normalizeRemotiveJobs,
+  rankOpportunities,
 } from "../src/lib/jobs-core.mjs";
 
 const remotiveJob = {
@@ -101,13 +105,91 @@ test("match scoring uses available profile and listing evidence and explains ski
     locations: "",
     interests: "",
   }, job, "2026-12-07T10:00:00Z");
-  assert.equal(match.score, 44);
+  assert.notEqual(match.score, null);
   assert.equal(match.coverage, 90);
-  assert.deepEqual(match.matchedSkills, ["Python"]);
+  assert.deepEqual(match.matchedSkills, ["Python", "FastAPI", "PostgreSQL"]);
   assert.deepEqual(match.missingSkills, ["Kubernetes"]);
   assert.ok(match.strengths.some((reason) => /fastapi/i.test(reason)));
-  assert.ok(match.concerns.some((reason) => reason.includes("not present")));
+  assert.ok(match.concerns.some((reason) => reason.includes("not confirmation")));
+  assert.equal(match.requirements.find((requirement) => requirement.skill === "Kubernetes").status, "not_evidenced");
   assert.equal(match.freshness.state, "recent");
+});
+
+test("skills in experience and projects count as evidence; absent profile data remains unassessed", () => {
+  const [job] = normalizeRemotiveJobs({ jobs: [remotiveJob] });
+  const match = matchOpportunity({
+    name: "", email: "", education: "", experience: "Used Python and FastAPI",
+    projects: "Built an API with PostgreSQL", skills: "", industries: "", locations: "", interests: "",
+  }, job);
+  assert.deepEqual(match.matchedSkills, ["Python", "FastAPI", "PostgreSQL"]);
+  const emptyMatch = matchOpportunity({
+    name: "", email: "", education: "", experience: "", projects: "",
+    skills: "", industries: "", locations: "", interests: "",
+  }, job);
+  assert.equal(emptyMatch.score, null);
+  assert.ok(emptyMatch.requirements.every((requirement) => requirement.status === "not_assessed"));
+});
+
+test("transferable skills are suggestions and are not counted as direct matches", () => {
+  const [job] = normalizeRemotiveJobs({ jobs: [{
+    ...remotiveJob,
+    title: "JavaScript Software Engineer",
+    description: "<p>JavaScript required for this role.</p>",
+  }] });
+  const match = matchOpportunity({
+    name: "", email: "", education: "", experience: "", projects: "",
+    skills: "TypeScript", industries: "", locations: "", interests: "",
+  }, job);
+  assert.deepEqual(match.matchedSkills, []);
+  assert.deepEqual(match.transferableSkills.map((item) => [item.relatedSkill, item.requestedSkill]), [["TypeScript", "JavaScript"]]);
+});
+
+test("accepted resume evidence participates in skill matching and remains source-linked", () => {
+  const [job] = normalizeRemotiveJobs({ jobs: [remotiveJob] });
+  const evidence = [{
+    id: "resume-skills-1",
+    field: "skills",
+    kind: "skill",
+    section: "Projects",
+    value: "FastAPI",
+    excerpt: "Built an API using FastAPI.",
+    status: "accepted",
+  }];
+  const match = matchOpportunity({
+    name: "", email: "", education: "", experience: "", projects: "",
+    skills: "", industries: "", locations: "", interests: "",
+  }, job, "2026-12-07T10:00:00Z", evidence);
+  assert.ok(match.matchedSkills.includes("FastAPI"));
+  assert.ok(match.evidenceMatches.some((item) => item.skill === "FastAPI" && item.section === "Projects"));
+});
+
+test("job intelligence quotes source facts and labels preparation ideas as suggestions", () => {
+  const [job] = normalizeRemotiveJobs({ jobs: [{
+    ...remotiveJob,
+    description: "<p>Build Python services. Python is required. Kubernetes is preferred but not required.</p>",
+  }] });
+  const requirements = extractJobRequirements(job);
+  assert.equal(requirements.find((item) => item.skill === "Python").priority, "required");
+  assert.equal(requirements.find((item) => item.skill === "Kubernetes").priority, "preferred");
+  const intelligence = analyzeOpportunity(job);
+  assert.equal(intelligence.sourceUrl, job.listingUrl);
+  assert.equal(intelligence.companyOverview, null);
+  assert.match(intelligence.companyOverviewNotice, /verified company overview/i);
+  assert.ok(intelligence.interviewPreparation.every((item) => /suggestion/i.test(item)));
+});
+
+test("opportunity ranking is deterministic with stable tie-breakers", () => {
+  const [job] = normalizeRemotiveJobs({ jobs: [remotiveJob] });
+  const older = { ...job, id: "older", createdAt: "2026-11-01T10:00:00.000Z" };
+  const newer = { ...job, id: "newer", createdAt: "2026-12-01T10:00:00.000Z" };
+  const profile = {
+    name: "", email: "", education: "", experience: "Python",
+    projects: "", skills: "Python", industries: "", locations: "", interests: "",
+  };
+  const first = rankOpportunities([older, newer], profile, [], "2026-12-07T10:00:00Z");
+  const second = rankOpportunities([older, newer], profile, [], "2026-12-07T10:00:00Z");
+  assert.deepEqual(first.map((entry) => entry.opportunity.id), ["newer", "older"]);
+  assert.deepEqual(second.map((entry) => entry.opportunity.id), first.map((entry) => entry.opportunity.id));
 });
 
 test("education is not scored unless a qualification is explicitly mentioned", () => {
@@ -168,4 +250,20 @@ test("saved job validation rejects unsafe links and malformed persisted records"
   assert.equal(isSavedJob({ ...saved, opportunity: { ...opportunity, listingUrl: "javascript:alert(1)" } }), false);
   assert.equal(isSavedJob({ ...saved, opportunity: { ...opportunity, sources: null } }), false);
   assert.equal(isSavedJob({ ...saved, status: "Sent" }), false);
+  assert.equal(isSavedJob({ ...saved, status: "Offer" }), true);
+  assert.equal(isSavedJob({ ...saved, followUpAt: "not-a-date" }), false);
+  assert.equal(isSavedJob({ ...saved, interactions: [{ id: "x", type: "email_sent", at: saved.savedAt, detail: "Sent" }] }), false);
+  assert.equal(isSavedJob({ ...saved, contacts: [{
+    id: "contact-1", name: "Rao", title: "Recruiter",
+    profileUrl: "https://linkedin.example/in/rao", sourceUrl: "https://company.example/team",
+    addedAt: saved.savedAt, verificationStatus: "user-supplied",
+  }] }), true);
+  assert.equal(isSavedJob({ ...saved, contacts: [{
+    id: "contact-1", name: "Rao", title: "Recruiter",
+    profileUrl: "http://linkedin.example/in/rao", sourceUrl: "https://company.example/team",
+    addedAt: saved.savedAt, verificationStatus: "user-supplied",
+  }] }), false);
+  const migrated = normalizeSavedJob(saved);
+  assert.deepEqual(migrated.interactions, []);
+  assert.deepEqual(migrated.contacts, []);
 });

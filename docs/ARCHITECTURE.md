@@ -9,6 +9,7 @@ flowchart LR
   B[Browser: React workspace] -->|load| S[Typed startup seed]
   B -->|profile, saved IDs, drafts, activity, imported rows| L[Browser localStorage]
   B -->|resume PDF bytes| P[PDF.js and public worker]
+  P -->|pending excerpt-linked evidence| B
   B -->|profile without email + startup context| G[POST /api/generate-email]
   G -->|optional configured endpoint| O[Ollama /api/chat]
   G -->|error, timeout, invalid response| T[Deterministic template]
@@ -23,7 +24,10 @@ flowchart LR
   J -->|six-hour cache revalidation| A[Arbeitnow public jobs API]
   J -->|normalized, source-cited listings| B
   B -->|profile evidence + job listing| M[Local deterministic job matcher]
-  M -->|save/dismiss/status/notes| L
+  B -->|profile + job context; no send action| GD[POST /api/generate-job-draft]
+  GD -->|optional Ollama| O
+  GD -->|validated draft or template fallback| B
+  M -->|save/dismiss/status/dates/notes/history/drafts| L
 ```
 
 ### Frontend
@@ -33,14 +37,17 @@ flowchart LR
 - `src/app/globals.css` contains the interface styles and responsive breakpoints. The project imports Tailwind CSS 4 through PostCSS, though the interface is primarily custom CSS.
 - The Discover view calls `/api/discover`, reports loading/completion/errors, merges unique results into browser storage, and shows evidence in the startup detail view.
 - The Job matches view calls `/api/jobs/discover` without sending candidate profile data. It reports per-source availability and partial failures, filters normalized listings, and computes match details locally.
-- Saved jobs use browser-local status, notes, save time, and last-interaction time. Invalid persisted opportunity records are skipped; listing and source links are restricted to known HTTPS provider hosts before they can render.
+- Resume extraction creates editable pending evidence with section excerpts. Accepting evidence can update the candidate profile; only accepted evidence contributes to job skill matching.
+- Saved jobs use browser-local status, applied/follow-up dates, notes, user-entered contacts, interaction history, and local timestamps. Job-specific drafts are editable, source-labeled, and stored locally.
+- `/api/generate-job-draft` validates bounded profile and listing context, uses optional Ollama with structured output validation, and returns a deterministic template if model generation fails. This endpoint produces a draft only; it does not send email.
+- Invalid persisted opportunity records are skipped; listing and source links are restricted to known HTTPS provider hosts before they can render.
 - Navigation between landing and workspace views is in-memory UI state; there are no separate page URLs for each workspace screen.
 
 ## Data storage
 
 The profile, saved startup IDs, drafts, activity items, and user-imported startup rows are stored in browser `localStorage`. The bundled seed is imported from TypeScript. Custom startup imports are persisted separately and combined with the seed at runtime.
 
-Saved jobs and dismissed job IDs also use browser `localStorage`. Each saved job stores a snapshot of the normalized listing, provider sources, manual status, notes, and local timestamps. Records loaded from storage are checked for supported fields, status values, valid dates, and HTTPS links on the Remotive/Arbeitnow host allowlist. Job listings are fetched again on demand; saved records are not synchronized or server-refreshed.
+Saved jobs and dismissed job IDs also use browser `localStorage`. Each saved job stores a snapshot of the normalized listing, provider sources, manual status, notes, applied/follow-up dates, user-supplied contacts, interaction history, and local timestamps. Job drafts and reviewed resume evidence are stored in the same browser workspace. Records loaded from storage are checked for supported fields, status values, valid dates, and HTTPS links on the Remotive/Arbeitnow host allowlist. Job listings are fetched again on demand; saved records are not synchronized or server-refreshed. Dashboard counts summarize explicit local records; FOUNDR does not infer a sent message, application, or reply.
 
 There is no account system, database, cross-device sync, server-side profile persistence, or encryption layer. Browser storage can be cleared and is readable by scripts executing in the same origin. Treat this as a local prototype, not confidential multi-user storage.
 
@@ -49,7 +56,7 @@ There is no account system, database, cross-device sync, server-side profile per
 1. The profile form accepts a PDF file and reads its bytes in the browser.
 2. PDF.js loads its worker from `public/pdf.worker.min.mjs` and extracts text from at most the first eight pages. Text line breaks are reconstructed using text item vertical coordinates as well as PDF.js end-of-line hints.
 3. Heading patterns identify education, experience, projects, skills, and interests sections. A first-line name and email-like string are also detected; a small known technology list can fill skills when no skills heading was found.
-4. Extracted values are merged into profile state. Existing name/email values are preserved; section fields may be appended. The candidate can review and edit before the browser saves the profile.
+4. Text is mapped to bounded section, skill, and achievement evidence records with a source excerpt. Each record starts `pending` and remains editable. Candidates accept or dismiss individual items; accepted evidence may be merged into the corresponding profile field and becomes eligible for evidence-based job matching.
 
 Empty text PDFs and parsing failures show a user-facing message. This is text extraction, not OCR: scanned/image-only resumes and unusual layouts may need manual entry. The full file is loaded into memory even though only eight pages are read; very large PDFs have not been bounded or tested.
 
@@ -74,9 +81,15 @@ The route calls two hard-coded external providers; it is not a generalized conne
 
 ## Job profile matching
 
-The browser uses `src/lib/jobs-core.mjs` to match returned job data with the profile. A bounded skill vocabulary/alias map extracts skills from the profile's Skills field and role listing. Skills score uses the portion of recognized listing skills present in the profile's Skills field. Experience and project dimensions compare normalized meaningful tokens with listing text; education is scored only when the listing contains explicit education/qualification phrasing the matcher recognizes.
+The browser uses `src/lib/jobs-core.mjs` to match returned job data with the profile and accepted resume evidence. A bounded skill vocabulary/alias map extracts skills from Skills, Experience, Projects, Education, and accepted evidence. Transferable-skill relationships are reported separately and do not count as direct matches. Experience and project dimensions compare normalized meaningful tokens with listing text; education is scored only when the listing contains an explicit supported education requirement.
 
-The four weights are skills 45%, experience 25%, projects 20%, and education 10%. Dimensions without sufficient data are omitted and the remaining weights normalized; the UI also shows scoring coverage. The result includes recognized skills, matched/missing skills, reasons, concerns, freshness and a suggested next step. No LLM, embedding model, recruiter data, external profile enrichment or hiring-probability model is used. This explainable term-overlap score can miss synonyms and context.
+The four weights are skills 45%, experience 25%, projects 20%, and education 10%. Dimensions without sufficient data are omitted and the remaining weights normalized; the UI also shows scoring coverage. The result includes direct matches, missing evidence (not a confirmed skills gap), transferable skills, relevant projects, strengths, concerns, freshness and a suggested next step. Ranking is deterministic with stable tie-breakers. No LLM, embedding model, recruiter data, external profile enrichment or hiring-probability model is used. This explainable term-overlap score can miss synonyms and context.
+
+## Opportunity analysis and job drafts
+
+`analyzeOpportunity` extracts responsibilities and qualification statements from the listing description, retaining the source listing link and publication date. Interview-preparation topics are labeled as suggestions, not known interview questions. Company overviews remain unavailable unless supplied by an actual source; the feature does not invent company facts.
+
+Job draft types include recruiter introduction, hiring-manager message, LinkedIn message, application email, cover letter, and follow-up. The API validates candidate/listing fields, public HTTPS listing URL, recipient bounds, and required user-provided prior-interaction context for a follow-up. The deterministic fallback uses available profile evidence and the selected role; optional Ollama must return bounded structured subject/body content. Drafts remain editable and saved in localStorage. They are never sent through this route. Recruiters are not automatically discovered; the application only permits manually entered, user-supplied professional contacts.
 
 ## Matching and draft generation
 
@@ -109,5 +122,7 @@ The route has no authentication or rate limiting. If enabled on a public deploym
 - Generation API validates required startup context and falls back on model/network/response errors. A successful Ollama inference has not been verified.
 - Discovery validates bounded profile text and emits explicit index errors; site crawl failures are retained as status values instead of replaced with synthetic founder/contact data. Robots restrictions are respected.
 - Job discovery validates each provider response and listing URL, limits requests and payload size, returns partial-source warnings, and fails with 503 if both providers fail. The browser keeps the candidate profile local and displays loading, empty, stale/undated and error states.
+- Resume evidence validation bounds persisted content; extraction errors and empty text PDFs are surfaced. Review status is explicit, and pending/dismissed evidence is excluded from matching.
+- Job-draft input/output is validated; invalid or unavailable model output falls back to a deterministic editable template. This is not a sending integration.
 - The SMTP route returns disabled, validation, configuration, and delivery error responses without exposing credential values. A live send has not been attempted.
-- External services are the public YC mirror, Remotive and Arbeitnow job APIs, robots-permitted company sites, DNS, optional Ollama, and optional SMTP. There is no paid contact provider, database, analytics, recruiter discovery, job-specific email, or reply-tracking integration.
+- External services are the public YC mirror, Remotive and Arbeitnow job APIs, robots-permitted company sites, DNS, optional Ollama, and optional SMTP. There is no paid contact provider, database, automatic recruiter discovery, user mailbox OAuth, actual send/reply tracking, or background scheduler.

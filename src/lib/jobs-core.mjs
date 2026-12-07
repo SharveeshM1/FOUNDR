@@ -3,6 +3,13 @@ const SOURCE_HOSTS = {
   Arbeitnow: new Set(["arbeitnow.com", "www.arbeitnow.com", "arbeitnow.co.uk", "www.arbeitnow.co.uk"]),
 };
 const MAX_DESCRIPTION_LENGTH = 6000;
+const SAVED_JOB_STATUSES = ["Shortlisted", "Drafted", "Applied", "Contacted", "Replied", "Interviewing", "Offer", "Rejected", "Archived"];
+const ADJACENT_SKILLS = {
+  JavaScript: ["TypeScript"],
+  SQL: ["PostgreSQL"],
+  React: ["Next.js"],
+  "Machine Learning": ["PyTorch", "TensorFlow"],
+};
 
 const SKILLS = [
   { name: "Python", aliases: ["python"] },
@@ -92,6 +99,18 @@ function safeSourceUrl(value, sourceName) {
   }
 }
 
+function validPublicHttpsUrl(value) {
+  if (typeof value !== "string" || value.length > 2048) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password && !url.port &&
+      url.hostname !== "localhost" && !url.hostname.endsWith(".local") &&
+      !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(url.hostname) && !url.hostname.includes(":");
+  } catch {
+    return false;
+  }
+}
+
 function isValidJobOpportunity(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const job = value;
@@ -125,11 +144,45 @@ function isValidJobOpportunity(value) {
 export function isSavedJob(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const saved = value;
+  const validOptionalDate = (date) => date === undefined || date === null || (typeof date === "string" && !Number.isNaN(Date.parse(date)));
+  const interactions = saved.interactions ?? [];
+  const contacts = saved.contacts ?? [];
   return isValidJobOpportunity(saved.opportunity) &&
-    ["Shortlisted", "Applied", "Contacted", "Interviewing", "Rejected", "Archived"].includes(saved.status) &&
+    SAVED_JOB_STATUSES.includes(saved.status) &&
     typeof saved.savedAt === "string" && !Number.isNaN(Date.parse(saved.savedAt)) &&
     typeof saved.lastInteractionAt === "string" && !Number.isNaN(Date.parse(saved.lastInteractionAt)) &&
-    typeof saved.notes === "string";
+    typeof saved.notes === "string" && saved.notes.length <= 5000 &&
+    validOptionalDate(saved.appliedAt) && validOptionalDate(saved.followUpAt) &&
+    Array.isArray(interactions) && interactions.length <= 200 &&
+    interactions.every((event) =>
+      event && typeof event === "object" &&
+      typeof event.id === "string" && event.id.length <= 240 &&
+      ["saved", "status_changed", "note_updated", "date_updated", "draft_created", "contact_added"].includes(event.type) &&
+      typeof event.at === "string" && !Number.isNaN(Date.parse(event.at)) &&
+      typeof event.detail === "string" && event.detail.length <= 500 &&
+      (event.status === undefined || SAVED_JOB_STATUSES.includes(event.status)),
+    ) &&
+    Array.isArray(contacts) && contacts.length <= 20 &&
+    contacts.every((contact) =>
+      contact && typeof contact === "object" &&
+      typeof contact.id === "string" && contact.id.length <= 240 &&
+      typeof contact.name === "string" && contact.name.trim().length > 0 && contact.name.length <= 120 &&
+      typeof contact.title === "string" && contact.title.trim().length > 0 && contact.title.length <= 160 &&
+      validPublicHttpsUrl(contact.profileUrl) && validPublicHttpsUrl(contact.sourceUrl) &&
+      typeof contact.addedAt === "string" && !Number.isNaN(Date.parse(contact.addedAt)) &&
+      contact.verificationStatus === "user-supplied",
+    );
+}
+
+export function normalizeSavedJob(value) {
+  if (!isSavedJob(value)) return null;
+  return {
+    ...value,
+    appliedAt: value.appliedAt ?? null,
+    followUpAt: value.followUpAt ?? null,
+    interactions: value.interactions ?? [],
+    contacts: value.contacts ?? [],
+  };
 }
 
 function decodeHtmlEntities(value) {
@@ -308,10 +361,81 @@ export function deduplicateJobs(jobs) {
   return [...byKey.values()];
 }
 
+export function findSkillMentions(value, skillList = false) {
+  if (typeof value !== "string") return [];
+  const mentions = SKILLS.flatMap((skill) => {
+    const matches = skill.aliases.flatMap((alias) => {
+      const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const match = new RegExp(`(^|[^a-z0-9])(${escaped})(?=$|[^a-z0-9])`, "i").exec(value);
+      return match ? [{ name: skill.name, alias, index: match.index + match[1].length, length: match[2].length }] : [];
+    });
+    const first = matches.sort((a, b) => a.index - b.index)[0];
+    return first ? [first] : [];
+  });
+  if (skillList) {
+    const goMatch = /(^|[,;\n|]\s*)(go)(?=\s*[,;\n|]|$)/i.exec(value);
+    if (goMatch && !mentions.some((mention) => mention.name === "Go")) {
+      mentions.push({ name: "Go", alias: "go", index: goMatch.index + goMatch[1].length, length: 2 });
+    }
+  }
+  return mentions.sort((a, b) => a.index - b.index || a.name.localeCompare(b.name));
+}
+
 function extractSkills(value, skillList = false) {
-  const skills = SKILLS.filter((skill) => skill.aliases.some((alias) => containsPhrase(value, alias))).map((skill) => skill.name);
-  if (skillList && String(value ?? "").split(/[,;\n|]/).some((term) => normalizeText(term) === "go")) skills.push("Go");
-  return [...new Set(skills)];
+  return [...new Set(findSkillMentions(String(value ?? ""), skillList).map((mention) => mention.name))];
+}
+
+export function extractJobRequirements(job) {
+  const text = `${job.title} ${job.tags.join(" ")} ${job.description}`;
+  const sentences = job.description.split(/(?<=[.!?])\s+|\n+/).map((sentence) => sentence.trim()).filter(Boolean);
+  const skills = [...new Set([...extractSkills(text), ...extractSkills(job.tags.join(", "), true)])];
+  return skills.map((skill) => {
+    const evidenceCandidates = sentences.filter((sentence) => containsPhrase(sentence, skill));
+    if (!evidenceCandidates.length) {
+      evidenceCandidates.push(...[job.title, ...job.tags].filter((item) => containsPhrase(item, skill)));
+    }
+    const isRequired = (sentence) =>
+      !/\bnot\s+(?:strictly\s+)?required\b/i.test(sentence) &&
+      /\b(required|must have|must|required to|minimum qualification)\b/i.test(sentence);
+    const isPreferred = (sentence) => /\b(preferred|nice to have|bonus|advantage|desirable)\b/i.test(sentence);
+    const evidence = evidenceCandidates.find(isRequired) ?? evidenceCandidates.find(isPreferred) ?? evidenceCandidates[0] ?? skill;
+    const required = isRequired(evidence);
+    const preferred = isPreferred(evidence);
+    return {
+      skill,
+      priority: required ? "required" : preferred ? "preferred" : "mentioned",
+      evidence: evidence.slice(0, 360),
+    };
+  });
+}
+
+export function analyzeOpportunity(job) {
+  const description = job.description.trim();
+  const sentences = description.split(/(?<=[.!?])\s+|\n+/).map((sentence) => sentence.trim()).filter(Boolean);
+  const responsibilities = sentences.filter((sentence) =>
+    /\b(responsibilit|you will|you'll|build|design|develop|maintain|implement|deliver|collaborate|work with|lead|own|create|support)\b/i.test(sentence),
+  ).slice(0, 8);
+  const requiredQualifications = sentences.filter((sentence) =>
+    /\b(required|must have|minimum qualification|requirements|you should have)\b/i.test(sentence),
+  ).slice(0, 8);
+  const preferredQualifications = sentences.filter((sentence) =>
+    /\b(preferred|nice to have|bonus|advantage|desirable)\b/i.test(sentence),
+  ).slice(0, 8);
+  const requirements = extractJobRequirements(job);
+  return {
+    sourceUrl: job.listingUrl,
+    publishedAt: job.createdAt,
+    roleSummary: sentences.find((sentence) => sentence.length >= 30)?.slice(0, 360) ?? description.slice(0, 360),
+    responsibilities,
+    requiredQualifications,
+    preferredQualifications,
+    requirements,
+    companyOverview: null,
+    companyOverviewNotice: "The current listing sources do not provide a verified company overview for this role.",
+    interviewPreparation: requirements.slice(0, 5).map(({ skill }) =>
+      `Review ${skill} and prepare a specific example of how you used it. This is a preparation suggestion based on the listing, not an interview prediction.`,
+    ),
+  };
 }
 
 function extractKeywords(value) {
@@ -349,21 +473,65 @@ export function getJobFreshness(createdAt, now = new Date().toISOString()) {
   return { state: ageDays > 30 ? "stale" : ageDays > 14 ? "aging" : "recent", ageDays };
 }
 
-export function matchOpportunity(profile, job, now = new Date().toISOString()) {
+export function matchOpportunity(profile, job, now = new Date().toISOString(), resumeEvidence = []) {
   const listingText = `${job.title} ${job.tags.join(" ")} ${job.description}`;
   const profileSkillText = typeof profile.skills === "string" ? profile.skills : "";
   const jobSkills = extractSkills(listingText);
+  const requirements = extractJobRequirements(job);
   const candidateSkills = extractSkills(profileSkillText, true);
+  const acceptedEvidence = Array.isArray(resumeEvidence)
+    ? resumeEvidence.filter((item) => item?.status === "accepted" && typeof item.value === "string")
+    : [];
+  const acceptedEvidenceSkills = acceptedEvidence.flatMap((item) => findSkillMentions(item.value, item.field === "skills").map((mention) => mention.name));
   const candidateEvidenceSkills = new Set([
     ...candidateSkills,
     ...extractSkills(`${profile.experience ?? ""} ${profile.projects ?? ""} ${profile.education ?? ""}`),
+    ...acceptedEvidenceSkills,
   ]);
-  const matchedSkills = jobSkills.filter((skill) => candidateSkills.includes(skill));
+  const hasCandidateEvidence = ["skills", "experience", "projects", "education"].some((field) =>
+    typeof profile[field] === "string" && profile[field].trim().length > 0,
+  ) || acceptedEvidence.length > 0;
+  const matchedSkills = jobSkills.filter((skill) => candidateEvidenceSkills.has(skill));
   const missingSkills = jobSkills.filter((skill) => !candidateEvidenceSkills.has(skill));
+  const skillEvidence = requirements.map((requirement) => ({
+    ...requirement,
+    status: candidateEvidenceSkills.has(requirement.skill) ? "evidenced" : hasCandidateEvidence ? "not_evidenced" : "not_assessed",
+  }));
+  const transferableSkills = requirements.flatMap(({ skill }) =>
+    (ADJACENT_SKILLS[skill] ?? [])
+      .filter((adjacent) => candidateEvidenceSkills.has(adjacent))
+      .map((relatedSkill) => ({
+        requestedSkill: skill,
+        relatedSkill,
+        note: "Adjacent evidence only; not counted as a direct match.",
+      })),
+  );
+  const evidenceMatches = acceptedEvidence.length
+    ? acceptedEvidence
+      .flatMap((item) => findSkillMentions(item.value, item.field === "skills")
+        .filter((mention) => jobSkills.includes(mention.name))
+        .map((mention) => ({
+          skill: mention.name,
+          field: item.field,
+          section: item.section,
+          excerpt: (item.excerpt || item.value).slice(0, 360),
+        })))
+      .filter((item, index, all) => all.findIndex((other) =>
+        other.skill === item.skill && other.field === item.field && other.excerpt === item.excerpt,
+      ) === index)
+      .slice(0, 12)
+    : [];
+  const projectSentences = [
+    profile.projects ?? "",
+    ...acceptedEvidence.filter((item) => item.field === "projects" && item.kind !== "skill").map((item) => item.value),
+  ].join("\n").split(/[.!?\n]+/).map((sentence) => sentence.trim()).filter(Boolean);
+  const relevantProjects = projectSentences.filter((sentence) =>
+    jobSkills.some((skill) => containsPhrase(sentence, skill)),
+  ).slice(0, 5);
   const experienceOverlap = overlap(profile.experience ?? "", listingText);
   const projectOverlap = overlap(profile.projects ?? "", listingText);
   const dimensions = {
-    skills: profileSkillText.trim() && jobSkills.length
+    skills: candidateEvidenceSkills.size > 0 && jobSkills.length
       ? category(Math.round((matchedSkills.length / jobSkills.length) * 100), matchedSkills, jobSkills)
       : category(null, [], jobSkills),
     experience: typeof profile.experience === "string" && profile.experience.trim()
@@ -396,12 +564,12 @@ export function matchOpportunity(profile, job, now = new Date().toISOString()) {
     : null;
   const freshness = getJobFreshness(job.createdAt, now);
   const strengths = [];
-  if (matchedSkills.length) strengths.push(`Profile skills match listing terms: ${matchedSkills.join(", ")}`);
+  if (matchedSkills.length) strengths.push(`Your profile evidence matches listing skills: ${matchedSkills.join(", ")}`);
   if (dimensions.experience.matched.length) strengths.push(`Experience overlaps on: ${dimensions.experience.matched.join(", ")}`);
   if (dimensions.projects.matched.length) strengths.push(`Project details overlap on: ${dimensions.projects.matched.join(", ")}`);
   if (dimensions.education.matched.length) strengths.push(`Education matches a stated listing term: ${dimensions.education.matched.join(", ")}`);
   const concerns = [];
-  if (missingSkills.length) concerns.push("Some skills named in the listing are not present in your profile; these may not all be hard requirements.");
+  if (missingSkills.length) concerns.push(`Your profile does not currently evidence ${missingSkills.join(", ")}; this is unknown, not confirmation that you lack these skills.`);
   if (requiredEducation.length && !profile.education?.trim()) concerns.push("Education is mentioned in a requirement sentence, but your education details are missing.");
   if (freshness.state === "stale") concerns.push("This posting is over 30 days old; confirm it is still open on the original listing.");
   else if (freshness.state === "aging") concerns.push("This posting is over 14 days old; verify availability before applying.");
@@ -410,19 +578,42 @@ export function matchOpportunity(profile, job, now = new Date().toISOString()) {
     ? "Add skills, experience, projects, or education to your profile to see an evidence-based match."
     : freshness.state === "stale"
       ? "Confirm the role is still open on the source before spending time on an application."
-      : score >= 65
-        ? "Review the full requirements and eligibility on the source, then apply if the role fits your goals."
-        : "Compare the full requirements with your experience and highlight any adjacent skills before applying.";
+      : missingSkills.length
+        ? "Review the unevidenced listing skills against your actual experience, add relevant evidence to your profile, and verify eligibility on the source."
+        : "Review the full requirements and eligibility on the source, then apply if the role fits your goals.";
   return {
     score,
     coverage: availableWeight,
     dimensions,
     jobSkills,
+    requirements: skillEvidence,
     matchedSkills,
     missingSkills,
+    missingEvidenceSkills: missingSkills,
+    transferableSkills,
+    evidenceMatches,
+    relevantProjects,
     strengths,
     concerns,
     freshness,
     recommendedAction,
   };
+}
+
+export function rankOpportunities(opportunities, profile, resumeEvidence = [], now = new Date().toISOString()) {
+  return opportunities
+    .map((opportunity, index) => ({
+      opportunity,
+      match: matchOpportunity(profile, opportunity, now, resumeEvidence),
+      index,
+    }))
+    .sort((a, b) =>
+      (b.match.score ?? -1) - (a.match.score ?? -1) ||
+      (b.opportunity.createdAt ?? "").localeCompare(a.opportunity.createdAt ?? "") ||
+      a.opportunity.company.localeCompare(b.opportunity.company) ||
+      a.opportunity.title.localeCompare(b.opportunity.title) ||
+      a.opportunity.id.localeCompare(b.opportunity.id) ||
+      a.index - b.index,
+    )
+    .map(({ opportunity, match }) => ({ opportunity, match }));
 }
